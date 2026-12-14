@@ -95,6 +95,13 @@ do this for a checkout that is in `handoff` status.
    Target: <items and quantities>. Total $X (subtotal $A, tax $B, shipping $C), shipping to
    <city>, card ending <last 4>. Reply yes to place it." Click **Place your order** only
    after an explicit yes to this message. Anything else means don't place it.
+**Dry run.** If the request says "dry run" or "test without buying", do steps 1-6 for
+real, starting the step 6 question with "DRY RUN:". Whatever the reply, never click
+**Place your order**. Instead, remove the items you added from the cart and move back
+any items you put in "Save for later". Then reply "Dry run complete, no order placed"
+with Target's total breakdown, how it compared with the API estimate, and the final-total
+check result. Skip steps 7-8.
+
 7. **Place once.** Click **Place your order** a single time. If the page errors or hangs,
    check the account's order history before trying again, so you never place two orders.
 8. **Record the order.** Read the order number and the charged total from the
