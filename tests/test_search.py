@@ -1,0 +1,101 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from tps.build import build_tantivy
+from tps.catalog import load_records, normalize
+from tps.search import ProductSearch
+
+ROOT = Path(__file__).parents[1]
+
+
+def _build(tmp_path, extra_rows=()):
+    rows = [
+        normalize(row) for name in ("sample_100_target_1p.json", "sample_100.json") for row in load_records(ROOT / name)
+    ]
+    rows.extend(normalize(row) for row in extra_rows)
+    meta = build_tantivy(rows, tmp_path / "index")
+    return ProductSearch(tmp_path / "index"), meta
+
+
+def test_builds_local_tantivy_and_finds_target_sample(tmp_path):
+    search, meta = _build(tmp_path)
+    result = search.search("aespa lemonade cd", mode="bm25", k=5)
+    assert meta["total_docs"] == 200
+    assert result["results"][0]["tcin"] == "1011099367"
+    assert Path(tmp_path / "index" / "brands.json").exists()
+
+
+def test_price_parse_and_filters_apply_to_bm25_branch(tmp_path):
+    search, _ = _build(tmp_path)
+    result = search.search("music under $20", mode="bm25", k=10, parse_query=True)
+    assert result["parsed"]["filters"]["max_price"] == 20
+    assert result["results"]
+    assert all(row["price"] <= 20 for row in result["results"])
+    too_cheap = search.search("aespa lemonade cd", mode="bm25", k=10, filters={"max_price": 10})
+    assert all(row["price"] is None or row["price"] <= 10 for row in too_cheap["results"])
+
+
+def test_unknown_price_count_stock_unknown_and_reranker(tmp_path):
+    extra = [
+        {
+            "tcin": "extra",
+            "url": "https://www.target.com/p/extra",
+            "title": "aespa lemonade special edition",
+            "brand": "Universal Music Group",
+            "price": None,
+            "in_stock": None,
+        },
+        {
+            "tcin": "extra-priced",
+            "url": "https://www.target.com/p/extra-priced",
+            "title": "aespa lemonade collector edition",
+            "brand": "Universal Music Group",
+            "price": 12.0,
+            "in_stock": None,
+        },
+    ]
+    search, _ = _build(tmp_path, extra)
+    filtered = search.search("lemonade", mode="bm25", k=10, filters={"min_price": 10, "in_stock": True})
+    assert filtered["excluded_unknown_price"] == 1
+    assert any(row["tcin"] == "extra-priced" and row["in_stock"] is None for row in filtered["results"])
+    rated = search.search("lemonade", mode="bm25", k=10, filters={"min_rating": 0})
+    assert all(row["rating_avg"] is not None for row in rated["results"])
+    search.reranker = lambda query, documents: [1 if "collector" in text else 0 for text in documents]
+    reranked = search.search("lemonade", mode="bm25", k=5, rerank=True)
+    assert reranked["results"][0]["tcin"] == "extra-priced"
+
+
+def test_vector_branch_applies_price_filters(tmp_path):
+    extra = [
+        {
+            "tcin": "extra-priced",
+            "url": "https://www.target.com/p/extra-priced",
+            "title": "aespa lemonade collector edition",
+            "brand": "Universal Music Group",
+            "price": 12.0,
+        }
+    ]
+    index_dir = tmp_path / "index"
+    rows = [
+        normalize(row) for name in ("sample_100_target_1p.json", "sample_100.json") for row in load_records(ROOT / name)
+    ]
+    rows.extend(normalize(row) for row in extra)
+    build_tantivy(rows, index_dir)
+    doc_ids = json.loads((index_dir / "doc_id_to_tcin.json").read_text())
+    target_id = doc_ids.index("1011099367")
+    extra_id = doc_ids.index("extra-priced")
+
+    class Embedder:
+        def embed(self, _):
+            return iter([np.zeros(384, dtype=np.float32)])
+
+    class VectorIndex:
+        def search(self, _, __):
+            return SimpleNamespace(keys=np.array([target_id, extra_id]), distances=np.array([0.1, 0.2]))
+
+    search = ProductSearch(index_dir, embedder=Embedder(), vec_index=VectorIndex())
+    result = search.search("lemonade", mode="vector", k=10, filters={"max_price": 13})
+    assert [row["tcin"] for row in result["results"]] == ["extra-priced"]
