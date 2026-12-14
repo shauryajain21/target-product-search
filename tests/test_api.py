@@ -66,6 +66,88 @@ def test_versioned_auth_admin_scope_and_as_of(tmp_path):
     assert approved.json()["as_of"] == AS_OF
 
 
+def test_browser_completion_routes_require_agent_auth_and_return_checkout_fields(tmp_path):
+    store = CheckoutStore(tmp_path / "state.db")
+    client = TestClient(create_app(FakeSearch(), store, {"API_KEYS": "agent-key"}))
+
+    assert client.post("/v1/checkouts/missing/final-total", json={"total": 20}).status_code == 401
+    assert (
+        client.post(
+            "/v1/checkouts/missing/complete",
+            json={"order_id": "ORDER-1", "total": 20},
+        ).status_code
+        == 401
+    )
+
+    headers = {"Authorization": "Bearer agent-key"}
+    created = client.post(
+        "/v1/checkouts",
+        headers=headers,
+        json={"items": [{"tcin": PRODUCT["tcin"], "quantity": 1}]},
+    )
+    checkout_id = created.json()["id"]
+    assert client.post(f"/v1/checkouts/{checkout_id}/confirm", headers=headers).json()["status"] == "handoff"
+
+    final_total = client.post(
+        f"/v1/checkouts/{checkout_id}/final-total",
+        headers={**headers, "Idempotency-Key": "final-total-1"},
+        json={"total": 26},
+    )
+    assert final_total.status_code == 200
+    assert final_total.json()["status"] == "handoff"
+    assert final_total.json()["final_total_ok"] is True
+    assert final_total.json()["as_of"] == AS_OF
+
+    completed = client.post(
+        f"/v1/checkouts/{checkout_id}/complete",
+        headers={**headers, "Idempotency-Key": "complete-1"},
+        json={"order_id": "ORDER-1", "total": 26.01},
+    )
+    assert completed.status_code == 200
+    assert completed.json()["status"] == "placed"
+    assert completed.json()["order_id"] == "ORDER-1"
+    assert completed.json()["placed_total"] == 26.01
+    assert completed.json()["as_of"] == AS_OF
+
+    fetched = client.get(f"/v1/checkouts/{checkout_id}", headers=headers)
+    assert fetched.json()["final_total"] == 26
+    assert fetched.json()["final_total_ok"] is True
+    assert fetched.json()["order_id"] == "ORDER-1"
+    assert fetched.json()["placed_total"] == 26.01
+
+
+def test_final_total_tolerance_settings_are_wired_from_settings(tmp_path):
+    store = CheckoutStore(tmp_path / "state.db")
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            store,
+            {
+                "API_KEYS": "agent-key",
+                "FINAL_TOTAL_TOLERANCE_PCT": "0",
+                "FINAL_TOTAL_TOLERANCE_ABS": "0",
+            },
+        )
+    )
+    headers = {"Authorization": "Bearer agent-key"}
+    created = client.post(
+        "/v1/checkouts",
+        headers=headers,
+        json={"items": [{"tcin": PRODUCT["tcin"], "quantity": 1}]},
+    )
+    checkout_id = created.json()["id"]
+    client.post(f"/v1/checkouts/{checkout_id}/confirm", headers=headers)
+
+    response = client.post(
+        f"/v1/checkouts/{checkout_id}/final-total",
+        headers=headers,
+        json={"total": 15.98},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "blocked"
+    assert response.json()["reason"] == "final_total_exceeds_estimate"
+
+
 def test_unconfigured_api_keys_return_503_and_legacy_search_shape_is_unchanged(tmp_path):
     client = TestClient(
         create_app(FakeSearch(), CheckoutStore(tmp_path / "state.db"), {"API_KEYS": "", "ALLOW_NO_AUTH": "0"})

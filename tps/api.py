@@ -54,6 +54,8 @@ def create_app(search, store: CheckoutStore, settings: dict[str, Any] | None = N
         spend_approval_above=setting("SPEND_APPROVAL_ABOVE", 50),
         spend_max_per_order=setting("SPEND_MAX_PER_ORDER", 200),
         spend_max_per_day=setting("SPEND_MAX_PER_DAY", 500),
+        final_total_tolerance_pct=setting("FINAL_TOTAL_TOLERANCE_PCT", 0.15),
+        final_total_tolerance_abs=setting("FINAL_TOTAL_TOLERANCE_ABS", 10.00),
     )
 
     api = FastAPI(title="Target Product Search")
@@ -222,6 +224,37 @@ def create_app(search, store: CheckoutStore, settings: dict[str, Any] | None = N
     ):
         try:
             checkout = service.confirm(checkout_id, idempotency_key)
+        except CheckoutError as exc:
+            checkout_error(exc)
+        return {**checkout, "as_of": _as_of(search)}
+
+    @api.post("/v1/checkouts/{checkout_id}/final-total")
+    def record_final_total(
+        checkout_id: str,
+        payload: dict,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        _: str | None = Depends(agent_auth),
+    ):
+        try:
+            checkout = service.record_final_total(checkout_id, payload.get("total"), idempotency_key)
+        except CheckoutError as exc:
+            checkout_error(exc)
+        return {**checkout, "as_of": _as_of(search)}
+
+    @api.post("/v1/checkouts/{checkout_id}/complete")
+    def complete_checkout(
+        checkout_id: str,
+        payload: dict,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        _: str | None = Depends(agent_auth),
+    ):
+        try:
+            checkout = service.complete(
+                checkout_id,
+                payload.get("order_id"),
+                payload.get("total"),
+                idempotency_key,
+            )
         except CheckoutError as exc:
             checkout_error(exc)
         return {**checkout, "as_of": _as_of(search)}

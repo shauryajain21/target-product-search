@@ -62,6 +62,8 @@ The local server builds a temporary BM25 index and uses the handoff checkout pro
 | `SPEND_APPROVAL_ABOVE` | USD subtotal requiring administrator approval; default `50`. |
 | `SPEND_MAX_PER_ORDER` | Maximum USD subtotal per checkout; default `200`. |
 | `SPEND_MAX_PER_DAY` | Maximum USD subtotal across confirmed checkouts in the last 24 hours; default `500`. |
+| `FINAL_TOTAL_TOLERANCE_PCT` | Allowed percentage increase from the estimated subtotal before browser completion is blocked; default `0.15`. |
+| `FINAL_TOTAL_TOLERANCE_ABS` | Additional USD tolerance for browser checkout totals; default `10.00`. |
 | `REFRESH_HOURS` | Modal refresh schedule interval in hours; default `1`. |
 | `RYE_API_KEY` | Enables Rye checkout-intent/quote requests when a checkout has buyer and shipping details. |
 | `RYE_BASE_URL` | Rye API base URL; defaults to the documented staging API URL. |
@@ -106,5 +108,9 @@ The MCP tools search products, retrieve a product, and create/get/confirm/cancel
 ## Checkout safety and known gaps
 
 Checkout requests use USD price guardrails and SQLite idempotency keys. The default provider returns product URLs for a human to finish checkout. The optional Rye adapter creates checkout intents and reads available quotes only; it does not submit a payment-bearing confirmation or claim that an order was purchased. Tests use a fake HTTP transport and never call Rye.
+
+### Browser completion
+
+After the browser agent reaches Target's checkout page, it records the displayed total with `POST /v1/checkouts/{id}/final-total`. The API keeps the checkout in `handoff` only when that total is within the configured percentage and absolute tolerance and both spend caps pass. The browser agent must still ask the human before clicking Place order. After the human-authorized order is placed, it records the order number and total with `POST /v1/checkouts/{id}/complete`; the checkout then becomes `placed`. Both routes accept an optional `Idempotency-Key`.
 
 The delivered samples contain no stock field, so availability remains unknown. The benchmark/efficiency report is not built yet. Rye availability and quote prices depend on its API and the supplied buyer/shipping details.

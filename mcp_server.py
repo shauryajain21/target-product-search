@@ -35,6 +35,12 @@ def _compact_checkout(checkout: dict[str, Any]) -> dict[str, Any]:
         "status",
         "estimated_subtotal",
         "estimated_total",
+        "final_total",
+        "final_total_at",
+        "final_total_ok",
+        "order_id",
+        "placed_total",
+        "placed_at",
         "created_at",
         "updated_at",
         "confirmed_at",
@@ -118,6 +124,24 @@ async def get_checkout(checkout_id: str) -> str:
 async def confirm_checkout(checkout_id: str) -> str:
     """Confirm a ready checkout request using its guarded provider."""
     payload = await _request("POST", f"checkouts/{checkout_id}/confirm")
+    return json.dumps(_compact_checkout(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def record_final_total(checkout_id: str, total: float) -> str:
+    """Call with Target's order total before placing the order; do not place the order unless status is still handoff."""
+    payload = await _request("POST", f"checkouts/{checkout_id}/final-total", json={"total": total})
+    return json.dumps(_compact_checkout(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def complete_checkout(checkout_id: str, order_id: str, total: float) -> str:
+    """Record the Target order number after the order was placed."""
+    payload = await _request(
+        "POST",
+        f"checkouts/{checkout_id}/complete",
+        json={"order_id": order_id, "total": total},
+    )
     return json.dumps(_compact_checkout(payload), separators=(",", ":"))
 
 

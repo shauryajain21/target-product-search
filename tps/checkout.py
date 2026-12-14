@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -147,13 +148,18 @@ class CheckoutStore:
         self._changed()
         return checkout
 
-    def save(self, checkout: dict[str, Any], confirm_key: str | None = None) -> dict[str, Any]:
+    def save(
+        self,
+        checkout: dict[str, Any],
+        idempotency_key: str | None = None,
+        operation: str = "confirm",
+    ) -> dict[str, Any]:
         with self.lock, self._connect() as conn:
-            if confirm_key:
+            if idempotency_key:
                 found = conn.execute(
                     "select c.* from idempotency i join checkouts c on c.id = i.checkout_id "
-                    "where i.operation = 'confirm' and i.key = ?",
-                    (confirm_key,),
+                    "where i.operation = ? and i.key = ?",
+                    (operation, idempotency_key),
                 ).fetchone()
                 if found:
                     return self._decode(found)
@@ -171,13 +177,23 @@ class CheckoutStore:
                     checkout["id"],
                 ),
             )
-            if confirm_key:
+            if idempotency_key:
                 conn.execute(
-                    "insert into idempotency (operation,key,checkout_id) values ('confirm',?,?)",
-                    (confirm_key, checkout["id"]),
+                    "insert into idempotency (operation,key,checkout_id) values (?,?,?)",
+                    (operation, idempotency_key, checkout["id"]),
                 )
         self._changed()
         return checkout
+
+    def remember_idempotency(self, operation: str, key: str | None, checkout_id: str) -> None:
+        if not key:
+            return
+        with self.lock, self._connect() as conn:
+            conn.execute(
+                "insert or ignore into idempotency (operation,key,checkout_id) values (?,?,?)",
+                (operation, key, checkout_id),
+            )
+        self._changed()
 
     def set_approval(self, checkout_id: str, approved: bool, reason: str | None = None) -> dict[str, Any]:
         with self.lock, self._connect() as conn:
@@ -213,13 +229,25 @@ class CheckoutStore:
             ).fetchall()
             return [self._decode(row) for row in rows]
 
-    def confirmed_total_since(self, timestamp: str) -> float:
+    def confirmed_total_since(self, timestamp: str, exclude_checkout_id: str | None = None) -> float:
         with self._connect() as conn:
             rows = conn.execute(
-                "select payload from checkouts where status in ('placed','handoff') and confirmed_at >= ?",
+                "select id,payload from checkouts where status in ('placed','handoff') and confirmed_at >= ?",
                 (timestamp,),
             ).fetchall()
-        return sum(float(json.loads(row["payload"]).get("estimated_subtotal") or 0) for row in rows)
+        total = 0.0
+        for row in rows:
+            if row["id"] == exclude_checkout_id:
+                continue
+            checkout = json.loads(row["payload"])
+            if checkout.get("placed_total") is not None:
+                amount = checkout["placed_total"]
+            elif checkout.get("final_total_ok") and checkout.get("final_total") is not None:
+                amount = checkout["final_total"]
+            else:
+                amount = checkout.get("estimated_subtotal")
+            total += float(amount or 0)
+        return total
 
 
 class HandoffProvider:
@@ -394,6 +422,8 @@ class CheckoutService:
         spend_approval_above: float = 50,
         spend_max_per_order: float = 200,
         spend_max_per_day: float = 500,
+        final_total_tolerance_pct: float = 0.15,
+        final_total_tolerance_abs: float = 10.00,
     ):
         self.search = search
         self.store = store
@@ -401,6 +431,8 @@ class CheckoutService:
         self.spend_approval_above = float(spend_approval_above)
         self.spend_max_per_order = float(spend_max_per_order)
         self.spend_max_per_day = float(spend_max_per_day)
+        self.final_total_tolerance_pct = float(final_total_tolerance_pct)
+        self.final_total_tolerance_abs = float(final_total_tolerance_abs)
 
     def create(self, body: dict[str, Any], idempotency_key: str | None = None) -> dict[str, Any]:
         cached = self.store.by_idempotency("create", idempotency_key)
@@ -505,6 +537,83 @@ class CheckoutService:
                         message = message.replace(secret, "[REDACTED]")
                 checkout["reason"] = f"{type(exc).__name__}: {message[:200]}"
             return self.store.save(checkout, idempotency_key)
+
+    def record_final_total(
+        self,
+        checkout_id: str,
+        total: float,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        with self.store.lock:
+            cached = self.store.by_idempotency("final_total", idempotency_key)
+            if cached:
+                return cached
+            checkout = self.get(checkout_id)
+            if checkout["status"] != "handoff":
+                raise CheckoutError(409, "Checkout is not in handoff")
+            amount = _money(total)
+            if amount is None or not math.isfinite(amount) or amount <= 0:
+                raise CheckoutError(422, "Final total must be greater than zero")
+
+            estimate = float(checkout["estimated_subtotal"])
+            tolerance_limit = estimate * (1 + self.final_total_tolerance_pct) + self.final_total_tolerance_abs
+            reason = None
+            if amount > tolerance_limit:
+                reason = "final_total_exceeds_estimate"
+            elif amount > self.spend_max_per_order:
+                reason = "spend_max_per_order"
+            else:
+                since = (datetime.now(UTC) - timedelta(hours=24)).isoformat(timespec="seconds").replace("+00:00", "Z")
+                if (
+                    self.store.confirmed_total_since(since, exclude_checkout_id=checkout_id) + amount
+                    > self.spend_max_per_day
+                ):
+                    reason = "spend_max_per_day"
+
+            checkout["final_total"] = amount
+            checkout["final_total_at"] = _now()
+            checkout["final_total_ok"] = reason is None
+            checkout["reason"] = reason
+            if reason:
+                checkout["status"] = "blocked"
+            return self.store.save(checkout, idempotency_key, operation="final_total")
+
+    def complete(
+        self,
+        checkout_id: str,
+        order_id: str,
+        total: float,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        with self.store.lock:
+            cached = self.store.by_idempotency("complete", idempotency_key)
+            if cached:
+                return cached
+            checkout = self.get(checkout_id)
+            if not isinstance(order_id, str) or not order_id.strip():
+                raise CheckoutError(422, "order_id must be non-empty")
+            normalized_order_id = order_id.strip()
+            if checkout["status"] == "placed":
+                if checkout.get("order_id") == normalized_order_id:
+                    self.store.remember_idempotency("complete", idempotency_key, checkout_id)
+                    return checkout
+                raise CheckoutError(409, "Checkout was already completed with a different order_id")
+            if (
+                checkout["status"] != "handoff"
+                or not checkout.get("final_total_ok")
+                or checkout.get("final_total") is None
+            ):
+                raise CheckoutError(409, "Checkout requires a checked final total")
+            amount = _money(total)
+            if amount is None or not math.isfinite(amount):
+                raise CheckoutError(422, "Placed total must be a valid amount")
+            if amount > round(float(checkout["final_total"]) + 0.01, 2):
+                raise CheckoutError(409, "Placed total differs from the checked final total")
+            checkout["order_id"] = normalized_order_id
+            checkout["placed_total"] = amount
+            checkout["placed_at"] = _now()
+            checkout["status"] = "placed"
+            return self.store.save(checkout, idempotency_key, operation="complete")
 
     def approve(self, checkout_id: str) -> dict[str, Any]:
         return self.store.set_approval(checkout_id, True)

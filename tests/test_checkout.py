@@ -23,6 +23,12 @@ def _create(service, quantity=1, key=None):
     return service.create({"items": [{"tcin": "1011099367", "quantity": quantity}]}, key)
 
 
+def _handoff(service, quantity=1):
+    checkout = _create(service, quantity)
+    assert checkout["status"] == "ready"
+    return service.confirm(checkout["id"])
+
+
 def test_ready_confirm_handoff_and_create_confirm_idempotency(tmp_path):
     store = CheckoutStore(tmp_path / "checkouts.db")
     service = CheckoutService(FakeSearch(), store, HandoffProvider())
@@ -73,6 +79,106 @@ def test_missing_product_and_unknown_price(tmp_path):
     with pytest.raises(CheckoutError) as exc:
         service.create({"items": [{"tcin": "missing", "quantity": 1}]})
     assert exc.value.status_code == 404
+
+
+def test_final_total_within_tolerance_stays_in_handoff_and_can_be_rerecorded(tmp_path):
+    service = CheckoutService(FakeSearch(), CheckoutStore(tmp_path / "checkouts.db"))
+    checkout = _handoff(service)
+
+    recorded = service.record_final_total(checkout["id"], 28.36)
+    assert recorded["status"] == "handoff"
+    assert recorded["final_total_ok"] is True
+    assert recorded["final_total"] == 28.36
+    assert recorded["final_total_at"]
+
+    updated = service.record_final_total(checkout["id"], 27)
+    assert updated["status"] == "handoff"
+    assert updated["final_total"] == 27
+
+
+def test_final_total_just_over_tolerance_blocks_checkout(tmp_path):
+    service = CheckoutService(FakeSearch(), CheckoutStore(tmp_path / "checkouts.db"))
+    checkout = _handoff(service)
+
+    blocked = service.record_final_total(checkout["id"], 28.37)
+    assert blocked["status"] == "blocked"
+    assert blocked["reason"] == "final_total_exceeds_estimate"
+    assert blocked["final_total"] == 28.37
+    assert blocked["final_total_ok"] is False
+
+
+def test_final_total_per_order_cap_blocks_checkout(tmp_path):
+    service = CheckoutService(
+        FakeSearch(price=180),
+        CheckoutStore(tmp_path / "checkouts.db"),
+        spend_approval_above=200,
+        final_total_tolerance_pct=0.2,
+    )
+    checkout = _handoff(service)
+
+    blocked = service.record_final_total(checkout["id"], 201)
+    assert blocked["status"] == "blocked"
+    assert blocked["reason"] == "spend_max_per_order"
+
+
+def test_final_total_requires_handoff_and_complete_requires_checked_total(tmp_path):
+    service = CheckoutService(FakeSearch(), CheckoutStore(tmp_path / "checkouts.db"))
+    ready = _create(service)
+    with pytest.raises(CheckoutError) as exc:
+        service.record_final_total(ready["id"], 20)
+    assert exc.value.status_code == 409
+
+    handoff = service.confirm(ready["id"])
+    with pytest.raises(CheckoutError) as exc:
+        service.complete(handoff["id"], "ORDER-1", 20)
+    assert exc.value.status_code == 409
+
+
+def test_complete_rejects_total_above_checked_final_total(tmp_path):
+    service = CheckoutService(FakeSearch(), CheckoutStore(tmp_path / "checkouts.db"))
+    checkout = _handoff(service)
+    service.record_final_total(checkout["id"], 20)
+
+    with pytest.raises(CheckoutError, match="Placed total differs from the checked final total") as exc:
+        service.complete(checkout["id"], "ORDER-1", 20.02)
+    assert exc.value.status_code == 409
+
+
+def test_complete_places_order_and_is_idempotent_by_key_and_order_id(tmp_path):
+    service = CheckoutService(FakeSearch(), CheckoutStore(tmp_path / "checkouts.db"))
+    checkout = _handoff(service)
+    service.record_final_total(checkout["id"], 20)
+
+    placed = service.complete(checkout["id"], "ORDER-1", 20, "complete-1")
+    assert placed["status"] == "placed"
+    assert placed["order_id"] == "ORDER-1"
+    assert placed["placed_total"] == 20
+    assert placed["placed_at"]
+    assert service.complete(checkout["id"], "ORDER-2", 25, "complete-1") == placed
+    assert service.complete(checkout["id"], "ORDER-1", 19, "complete-2") == placed
+    assert service.complete(checkout["id"], "ORDER-1", 20) == placed
+    with pytest.raises(CheckoutError, match="different order_id") as exc:
+        service.complete(checkout["id"], "ORDER-2", 20)
+    assert exc.value.status_code == 409
+
+
+def test_daily_cap_uses_placed_total(tmp_path):
+    store = CheckoutStore(tmp_path / "checkouts.db")
+    service = CheckoutService(
+        FakeSearch(price=20),
+        store,
+        spend_max_per_day=59.005,
+        final_total_tolerance_pct=1,
+        final_total_tolerance_abs=0,
+    )
+    checkout = _handoff(service)
+    service.record_final_total(checkout["id"], 39)
+    service.complete(checkout["id"], "ORDER-1", 39.01)
+
+    assert store.confirmed_total_since("2000-01-01T00:00:00Z") == 39.01
+    next_checkout = _create(service)
+    assert next_checkout["status"] == "blocked"
+    assert next_checkout["reason"] == "spend_max_per_day"
 
 
 def test_rye_checkout_intent_uses_official_request_shape_and_maps_quote():
