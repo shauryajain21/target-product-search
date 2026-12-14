@@ -79,7 +79,9 @@ do this for a checkout that is in `handoff` status.
 3. **Cart.** If the cart already has items that aren't in this checkout, move them to
    "Save for later". Don't delete them. Open each `continue_urls` link, choose
    **Shipping** (not pickup or same-day delivery), set the quantity, and click
-   **Add to cart**.
+   **Add to cart**. If Target says an item can't ship to the saved address, or the order
+   is under Target's shipping minimum ($35), stop and tell the requester. Don't switch
+   items or add things to reach the minimum without asking.
 4. **Checkout page.** Go to the cart, then **Check out**. Check that the items and
    quantities match the API checkout exactly. Use only the saved shipping address and the
    saved card. Never enter new card details, change the address, or accept sign-ups,
