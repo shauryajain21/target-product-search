@@ -12,7 +12,7 @@ crawl or enrichment scripts.
 ## 1. Start the local API (once per session)
 
 ```bash
-cd target-product-search
+cd ~/repos/target-product-search 2>/dev/null || { git clone https://github.com/shauryajain21/target-product-search ~/repos/target-product-search && cd ~/repos/target-product-search; }
 pip install uv >/dev/null 2>&1; uv venv -p 3.11 .venv && . .venv/bin/activate && uv pip install -e .
 export AGENT_KEY=$(openssl rand -hex 16) ADMIN_KEY=$(openssl rand -hex 16)
 API_KEYS=$AGENT_KEY ADMIN_KEY=$ADMIN_KEY nohup python -m tps.dev \
