@@ -196,7 +196,7 @@ class ProductSearch:
         import numpy as np
 
         started = time.monotonic()
-        clean, parsed_filters, parsed_sort = parse(q, self.brands) if parse_query else (q, {}, None)
+        clean, parsed_filters, parsed_sort, brand_boost = parse(q, self.brands) if parse_query else (q, {}, None, None)
         effective_filters = apply_overrides(parsed_filters, filters)
         effective_sort = sort or parsed_sort
         effective_mode = mode
@@ -279,6 +279,8 @@ class ProductSearch:
             if ranker:
                 scores = ranker(query_text, [_rerank_text(doc) for doc in candidates])
                 candidates = [doc for _, doc in sorted(zip(scores, candidates, strict=True), key=lambda item: -item[0])]
+        if brand_boost:
+            candidates.sort(key=lambda doc: doc["brand"].casefold() != brand_boost.casefold())
         if effective_sort == "price_asc":
             candidates.sort(
                 key=lambda doc: (
@@ -304,5 +306,10 @@ class ProductSearch:
             "latency_ms": round((time.monotonic() - started) * 1000, 1),
             "results": final,
             "excluded_unknown_price": len(excluded_unknown_price),
-            "parsed": {"clean_query": query_text, "filters": effective_filters, "sort": effective_sort},
+            "parsed": {
+                "clean_query": query_text,
+                "filters": effective_filters,
+                "sort": effective_sort,
+                "brand_boost": brand_boost,
+            },
         }

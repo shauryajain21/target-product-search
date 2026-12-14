@@ -37,8 +37,8 @@ def _persist_report(report: dict) -> dict:
     image=index_module.cpu_image,
     volumes={str(DATA_DIR): vol},
     schedule=modal.Period(hours=int(os.environ.get("REFRESH_HOURS", "1"))),
-    cpu=2.0,
-    memory=4096,
+    cpu=4.0,
+    memory=32768,
     timeout=21600,
 )
 def scheduled_refresh() -> dict:
@@ -50,7 +50,7 @@ def scheduled_refresh() -> dict:
             bm25 = index_module.build_bm25_index.remote(input_subdir="catalog")
             embed_args = [(f"shard_{partition}", "catalog", True) for partition in report["text_changed_partitions"]]
             embeddings = list(index_module.embed_shard.starmap(embed_args)) if embed_args else []
-            vectors = index_module.build_vector_index.remote()
+            vectors = index_module.build_vector_index.remote(input_subdir="catalog")
             report["index"] = {
                 "total_docs": bm25["total_docs"],
                 "embedding_partitions": len(embeddings),

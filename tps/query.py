@@ -5,12 +5,46 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-PRICE = r"\$?\s*(\d+(?:\.\d+)?)"
+AMOUNT = r"(\$)?\s*(\d+(?:\.\d+)?)(?:\s*(dollars?|usd|bucks))?"
+UNITS = {
+    "lbs",
+    "lb",
+    "oz",
+    "inch",
+    "inches",
+    "in",
+    "ft",
+    "feet",
+    "cm",
+    "mm",
+    "kg",
+    "g",
+    "years",
+    "yr",
+    "months",
+    "mo",
+    "pack",
+    "pk",
+    "count",
+    "ct",
+    "piece",
+    "pcs",
+    "person",
+    "quart",
+    "qt",
+    "gallon",
+    "gal",
+    "watt",
+    "w",
+    "mah",
+    "gb",
+    "tb",
+}
 PRICE_PATTERNS = (
-    (re.compile(rf"\bbetween\s+{PRICE}\s+and\s+{PRICE}(?:\s+dollars?)?\b", re.IGNORECASE), "range"),
-    (re.compile(rf"(?<!\w){PRICE}\s*[-–]\s*{PRICE}(?:\s+dollars?)?(?!\w)", re.IGNORECASE), "range"),
-    (re.compile(rf"\b(?:under|below|less than|up to)\s+{PRICE}(?:\s+dollars?)?\b", re.IGNORECASE), "max"),
-    (re.compile(rf"\b(?:over|above|more than|at least)\s+{PRICE}(?:\s+dollars?)?\b", re.IGNORECASE), "min"),
+    (re.compile(rf"\bbetween\s+{AMOUNT}\s+and\s+{AMOUNT}\b", re.IGNORECASE), "range"),
+    (re.compile(rf"(?<!\w){AMOUNT}\s*[-–]\s*{AMOUNT}(?!\w)", re.IGNORECASE), "range"),
+    (re.compile(rf"\b(under|below|less than|up to)\s+{AMOUNT}\b", re.IGNORECASE), "max"),
+    (re.compile(rf"\b(over|above|more than|at least)\s+{AMOUNT}\b", re.IGNORECASE), "min"),
 )
 RATING_PATTERNS = (
     re.compile(r"\b(?:at least\s+)?(\d(?:\.\d+)?)\s*\+\s*stars?\b", re.IGNORECASE),
@@ -19,8 +53,15 @@ RATING_PATTERNS = (
 )
 
 
-def parse(q: str, brands: Iterable[str]) -> tuple[str, dict, str | None]:
-    """Return a cleaned query, inferred filters, and an optional sort intent."""
+def _bare_max_is_price(query: str, match: re.Match) -> bool:
+    if match.group(1).casefold() not in {"under", "below", "less than"}:
+        return False
+    following = re.match(r"\s*([a-z][a-z0-9]*)\b", query[match.end() :], re.IGNORECASE)
+    return following is None or following.group(1).casefold() not in UNITS
+
+
+def parse(q: str, brands: Iterable[str]) -> tuple[str, dict, str | None, str | None]:
+    """Return a cleaned query, inferred filters, sort intent, and brand boost."""
     clean = q
     filters: dict[str, object] = {}
     for pattern in RATING_PATTERNS:
@@ -34,11 +75,17 @@ def parse(q: str, brands: Iterable[str]) -> tuple[str, dict, str | None]:
         match = pattern.search(clean)
         if not match:
             continue
-        values = [float(value) for value in match.groups() if value is not None]
         if kind == "range":
+            currency = any(match.group(index) for index in (1, 3, 4, 6))
+            if not currency:
+                continue
+            values = [float(match.group(2)), float(match.group(5))]
             filters["min_price"], filters["max_price"] = min(values), max(values)
         else:
-            filters["max_price" if kind == "max" else "min_price"] = values[0]
+            currency = bool(match.group(2) or match.group(4))
+            if not currency and (kind != "max" or not _bare_max_is_price(clean, match)):
+                continue
+            filters["max_price" if kind == "max" else "min_price"] = float(match.group(3))
         clean = clean[: match.start()] + " " + clean[match.end() :]
     for phrase, key, value in (
         (r"\bon sale\b", "on_sale", True),
@@ -62,15 +109,15 @@ def parse(q: str, brands: Iterable[str]) -> tuple[str, dict, str | None]:
         brand = str(brand).strip()
         if brand and re.search(rf"(?<!\w){re.escape(brand)}(?!\w)", clean, re.IGNORECASE):
             brand_matches.append(brand)
+    brand_boost = None
     if brand_matches:
         brand = min(brand_matches, key=lambda item: (-len(item), item.casefold()))
         candidate = re.sub(rf"(?<!\w){re.escape(brand)}(?!\w)", " ", clean, count=1, flags=re.IGNORECASE)
         if re.search(r"\w", candidate):
-            filters["brand"] = brand
-            clean = candidate
+            brand_boost = brand
 
     clean = re.sub(r"\s+", " ", clean).strip()
-    return clean or q, filters, sort
+    return clean or q, filters, sort, brand_boost
 
 
 def apply_overrides(parsed: dict, explicit: dict | None = None) -> dict:

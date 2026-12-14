@@ -13,6 +13,12 @@ from pathlib import Path
 from typing import Any
 
 
+def matching_embedding_files(parquet_dir: str | Path, embeddings_dir: str | Path) -> list[Path]:
+    """Select embedding shards backed by Parquet files in the requested catalog."""
+    parquet_stems = {path.stem for path in Path(parquet_dir).glob("shard_*.parquet")}
+    return sorted(path for path in Path(embeddings_dir).glob("shard_*.npy") if path.stem in parquet_stems)
+
+
 def _text(value: Any) -> str:
     if value is None:
         return ""

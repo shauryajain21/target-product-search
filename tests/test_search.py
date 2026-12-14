@@ -99,3 +99,33 @@ def test_vector_branch_applies_price_filters(tmp_path):
     search = ProductSearch(index_dir, embedder=Embedder(), vec_index=VectorIndex())
     result = search.search("lemonade", mode="vector", k=10, filters={"max_price": 13})
     assert [row["tcin"] for row in result["results"]] == ["extra-priced"]
+
+
+def test_brand_boost_follows_rerank_and_explicit_brand_remains_a_filter(tmp_path):
+    extra = [
+        {
+            "tcin": "sony-headphones",
+            "url": "https://example.test/sony-headphones",
+            "title": "wireless headphones",
+            "brand": "Sony Pictures",
+        },
+        {
+            "tcin": "acme-headphones",
+            "url": "https://example.test/acme-headphones",
+            "title": "wireless headphones",
+            "brand": "Acme",
+        },
+    ]
+    search, _ = _build(tmp_path, extra)
+    search.reranker = lambda _, docs: [1 if "acme" in text.casefold() else 0 for text in docs]
+    query = "Sony Pictures wireless headphones"
+    boosted = search.search(query, mode="bm25", k=10, parse_query=True, rerank=True)
+    assert boosted["parsed"]["brand_boost"] == "Sony Pictures"
+    assert boosted["parsed"]["clean_query"] == query
+    assert boosted["parsed"]["filters"].get("brand") is None
+    assert boosted["results"][0]["brand"] == "Sony Pictures"
+
+    explicit = search.search(query, mode="bm25", k=10, parse_query=True, filters={"brand": "Acme"})
+    assert explicit["parsed"]["filters"]["brand"] == "Acme"
+    assert explicit["results"]
+    assert all(row["brand"] == "Acme" for row in explicit["results"])

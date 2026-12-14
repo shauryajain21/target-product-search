@@ -119,10 +119,12 @@ def list_parquet_stems(input_subdir: str = "parquet") -> list[str]:
 
 
 @app.function(image=cpu_image, volumes={str(DATA_DIR): vol}, cpu=16.0, memory=32768, timeout=3600)
-def build_vector_index() -> dict[str, Any]:
+def build_vector_index(input_subdir: str = "parquet") -> dict[str, Any]:
     """Build USearch int8 cosine HNSW aligned to Tantivy doc IDs."""
     import numpy as np
     from usearch.index import Index
+
+    from tps.build import matching_embedding_files
 
     vol.reload()
     started = time.monotonic()
@@ -130,7 +132,7 @@ def build_vector_index() -> dict[str, Any]:
         tcin: index for index, tcin in enumerate(json.loads((DATA_DIR / "index" / "doc_id_to_tcin.json").read_text()))
     }
     emb_dir = DATA_DIR / "embeddings"
-    vec_files = sorted(emb_dir.glob("shard_*.npy"))
+    vec_files = matching_embedding_files(DATA_DIR / input_subdir, emb_dir)
     if not vec_files:
         raise RuntimeError("No embedding shards found. Run --embed first.")
     index = Index(ndim=EMBED_DIM, metric="cos", dtype="i8", connectivity=16, expansion_add=64, expansion_search=64)
@@ -182,4 +184,4 @@ def main(
         results = list(embed_shard.starmap([(stem, input_subdir, True) for stem in stems]))
         print(f"Embedded {sum(result['count'] for result in results)} products across {len(results)} shards")
     if vector_index:
-        print("Vector index summary:", build_vector_index.remote())
+        print("Vector index summary:", build_vector_index.remote(input_subdir=input_subdir))
