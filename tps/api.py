@@ -3,16 +3,33 @@
 from __future__ import annotations
 
 import os
+import threading
+import uuid
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
+from .browser.runs import BrowserRunner, RunStore
 from .checkout import CheckoutError, CheckoutService, CheckoutStore, HandoffProvider, ProviderRouter, RyeProvider
 from .search import LEGACY_FIELDS
+
+
+class BrowserRunRequest(BaseModel):
+    dry_run: bool = False
+
+
+class BrowserCodeRequest(BaseModel):
+    code: str = Field(min_length=1)
+
+
+class BrowserPlaceRequest(BaseModel):
+    expected_total: float
 
 
 def _as_of(search) -> str:
@@ -33,7 +50,13 @@ def _legacy_result(result: dict[str, Any]) -> dict[str, Any]:
     return output
 
 
-def create_app(search, store: CheckoutStore, settings: dict[str, Any] | None = None) -> FastAPI:
+def create_app(
+    search,
+    store: CheckoutStore,
+    settings: dict[str, Any] | None = None,
+    browser_runner: BrowserRunner | None = None,
+    run_store: RunStore | None = None,
+) -> FastAPI:
     settings = settings or {}
 
     def setting(name: str, default=None):
@@ -42,6 +65,7 @@ def create_app(search, store: CheckoutStore, settings: dict[str, Any] | None = N
     api_keys = {value.strip() for value in str(setting("API_KEYS", "") or "").split(",") if value.strip()}
     admin_key = str(setting("ADMIN_KEY", "") or "")
     allow_no_auth = str(setting("ALLOW_NO_AUTH", "0")) == "1"
+    browser_run_lock = threading.RLock()
     rye_key = str(setting("RYE_API_KEY", "") or "")
     provider = settings.get("provider") or ProviderRouter(
         RyeProvider(api_key=rye_key, base_url=setting("RYE_BASE_URL")),
@@ -90,6 +114,13 @@ def create_app(search, store: CheckoutStore, settings: dict[str, Any] | None = N
 
     def checkout_error(exc: CheckoutError):
         raise HTTPException(exc.status_code, str(exc)) from exc
+
+    def browser_runs_required():
+        if browser_runner is None or run_store is None:
+            raise HTTPException(501, "Browser runs are not configured")
+
+    def browser_run_response(state: dict[str, Any]) -> dict[str, Any]:
+        return {**state, "as_of": _as_of(search)}
 
     @api.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
@@ -271,6 +302,139 @@ def create_app(search, store: CheckoutStore, settings: dict[str, Any] | None = N
         except CheckoutError as exc:
             checkout_error(exc)
         return {**checkout, "as_of": _as_of(search)}
+
+    @api.post("/v1/checkouts/{checkout_id}/browser-runs")
+    def start_browser_run(
+        checkout_id: str,
+        payload: BrowserRunRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        _: str | None = Depends(agent_auth),
+    ):
+        browser_runs_required()
+        with browser_run_lock:
+            idempotency_slot = f"browser-run-idempotency:{checkout_id}:{idempotency_key}" if idempotency_key else None
+            if idempotency_slot:
+                existing_id = run_store.get(idempotency_slot)
+                if existing_id:
+                    existing_state = run_store.get(existing_id)
+                    if existing_state:
+                        return browser_run_response(existing_state)
+
+            try:
+                checkout = service.get(checkout_id)
+            except CheckoutError as exc:
+                checkout_error(exc)
+            if checkout["status"] != "handoff":
+                raise HTTPException(409, "Checkout must be in handoff before starting a browser run")
+
+            active_slot = f"browser-active:{checkout_id}"
+            active_id = run_store.get(active_slot)
+            if active_id:
+                active_state = run_store.get(active_id)
+                if active_state and active_state.get("status") not in {
+                    "placed",
+                    "dry_run_complete",
+                    "cancelled",
+                    "expired",
+                    "failed",
+                }:
+                    raise HTTPException(409, "Another browser run is active for this checkout")
+
+            run_id = uuid.uuid4().hex
+            state = {
+                "run_id": run_id,
+                "checkout_id": checkout_id,
+                "dry_run": payload.dry_run,
+                "status": "starting",
+                "reason": None,
+                "live_view_url": None,
+                "totals": {"subtotal": None, "shipping": None, "tax": None, "total": None},
+                "final_total_check": {"status": None, "reason": None},
+                "order_id": None,
+                "charged_total": None,
+                "place_clicked": False,
+                "cart_restored": False,
+                "updated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                "log": [],
+            }
+            run_store.put(run_id, state)
+            run_store.put(active_slot, run_id)
+            if idempotency_slot:
+                run_store.put(idempotency_slot, run_id)
+            try:
+                browser_runner.start(run_id, checkout_id, checkout.get("items", []), payload.dry_run)
+            except Exception:  # noqa: BLE001
+                state.update(status="failed", reason="worker_start_failed")
+                state["log"] = ["Browser worker could not be started"]
+                run_store.put(run_id, state)
+            return browser_run_response(state)
+
+    @api.get("/v1/browser-runs/{run_id}")
+    def get_browser_run(run_id: str, _: str | None = Depends(agent_auth)):
+        browser_runs_required()
+        state = run_store.get(run_id)
+        if state is None:
+            raise HTTPException(404, "Browser run not found")
+        return browser_run_response(state)
+
+    @api.post("/v1/browser-runs/{run_id}/code")
+    def submit_sign_in_code(
+        run_id: str,
+        payload: BrowserCodeRequest,
+        _: str | None = Depends(agent_auth),
+    ):
+        browser_runs_required()
+        state = run_store.get(run_id)
+        if state is None:
+            raise HTTPException(404, "Browser run not found")
+        if state.get("status") != "needs_human" or state.get("reason") != "sign_in_code":
+            raise HTTPException(409, "Browser run is not waiting for a sign-in code")
+        code = payload.code.strip()
+        if not code:
+            raise HTTPException(422, "Sign-in code must be non-empty")
+        run_store.push_command(run_id, {"type": "code", "code": code})
+        return browser_run_response(state)
+
+    @api.post("/v1/browser-runs/{run_id}/place")
+    def approve_browser_place(
+        run_id: str,
+        payload: BrowserPlaceRequest,
+        _: str | None = Depends(admin_auth),
+    ):
+        browser_runs_required()
+        state = run_store.get(run_id)
+        if state is None:
+            raise HTTPException(404, "Browser run not found")
+        if state.get("status") != "awaiting_approval":
+            raise HTTPException(409, "Browser run is not awaiting approval")
+        if state.get("dry_run"):
+            raise HTTPException(409, "Dry runs cannot place orders")
+        try:
+            total = float(state.get("totals", {}).get("total"))
+        except (TypeError, ValueError):
+            raise HTTPException(409, "Browser run has no verified total") from None
+        try:
+            total_difference = abs(Decimal(str(payload.expected_total)) - Decimal(str(total)))
+        except InvalidOperation:
+            raise HTTPException(409, "Browser run has no verified total") from None
+        if total_difference > Decimal("0.01"):
+            raise HTTPException(409, "Expected total does not match the Target checkout total")
+        run_store.push_command(
+            run_id,
+            {"type": "place", "expected_total": payload.expected_total},
+        )
+        return browser_run_response(state)
+
+    @api.post("/v1/browser-runs/{run_id}/cancel")
+    def cancel_browser_run(run_id: str, _: str | None = Depends(agent_auth)):
+        browser_runs_required()
+        state = run_store.get(run_id)
+        if state is None:
+            raise HTTPException(404, "Browser run not found")
+        if state.get("status") in {"placed", "dry_run_complete", "cancelled", "expired", "failed"}:
+            raise HTTPException(409, "Browser run is already complete")
+        run_store.push_command(run_id, {"type": "cancel"})
+        return browser_run_response(state)
 
     @api.get("/v1/approvals")
     def list_approvals(_: str | None = Depends(admin_auth)):

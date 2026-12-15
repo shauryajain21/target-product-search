@@ -67,8 +67,9 @@ The local server builds a temporary BM25 index and uses the handoff checkout pro
 | `REFRESH_HOURS` | Modal refresh schedule interval in hours; default `1`. |
 | `RYE_API_KEY` | Enables Rye checkout-intent/quote requests when a checkout has buyer and shipping details. |
 | `RYE_BASE_URL` | Rye API base URL; defaults to the documented staging API URL. |
-| `TPS_API_URL` | Base URL used by the MCP server; default `http://127.0.0.1:8000`. |
-| `TPS_API_KEY` | Bearer key used by the MCP server. |
+| `TPS_API_URL` | Base URL used by the MCP server and browser worker; default `http://127.0.0.1:8000`. |
+| `TPS_API_KEY` | Agent Bearer key used by the MCP server and browser worker. |
+| `TPS_ADMIN_KEY` | Administrator Bearer key used by the human-approved browser `/place` request. |
 
 The Modal serve app reads `API_KEYS` and `ADMIN_KEY` from the `target-search-keys` Modal secret.
 
@@ -83,6 +84,29 @@ modal deploy refresh.py
 ```
 
 `refresh.py` also runs on its `REFRESH_HOURS` schedule. Embeddings are generated only for text-changed partitions, and the vector index is rebuilt after the BM25 index.
+
+## Browser sandboxes
+
+The serve API starts one Modal browser function per checkout run. The worker drives ordinary headful Chromium under Xvfb, streams a per-run noVNC view, and persists the signed-in browser profile separately from the catalog. It saves existing cart items for later, adds only the requested items, checks Target's displayed total through the final-total API gate, and waits for an administrator's explicit `/place` command. CAPTCHA and one-time-code steps pause for a human; the worker never solves a challenge, fills address or payment forms, or clicks Place your order during a dry run.
+
+Create these Modal resources before deployment:
+
+- Secret `target-account` with `TARGET_EMAIL` and `TARGET_PASSWORD`.
+- Secret `tps-browser-config` with `TPS_API_URL` and `TPS_API_KEY`.
+- Secret `tps-shopper-keys` with `API_KEYS` and `ADMIN_KEY` for the deployed API.
+- Volume `tps-shopper-data` for the catalog and index, separate from the existing `target-poc-data`.
+- Volume `tps-browser-profiles` for the persistent `/profiles/default` Chromium profile.
+- Modal Dict `tps-browser-runs` is created on demand for run state and commands.
+
+`TPS_VOLUME` selects the catalog volume (default `target-poc-data`); `TPS_APP_NAME` selects the serve app (default `target-product-search`); `TPS_INDEX_APP` selects the index app (default `target-product-search`); `TPS_REFRESH_APP` selects the refresh app (default `target-product-refresh`); `TPS_KEYS_SECRET` selects the serve key secret (default `target-search-keys`); and `TPS_BROWSER_APP` selects the browser app (default `tps-browser`). Resolved Modal names are baked into the images so container imports reference the same resources as deployment.
+
+For an isolated shopper deployment, set the names before building/deploying:
+
+```bash
+export TPS_VOLUME=tps-shopper-data TPS_APP_NAME=tps-shopper-api TPS_REFRESH_APP=tps-shopper-refresh TPS_INDEX_APP=tps-shopper-index TPS_KEYS_SECRET=tps-shopper-keys
+modal run refresh.py --upload sample_100_target_1p.json sample_100.json
+modal deploy serve.py && modal deploy browser_worker.py
+```
 
 ## MCP client
 
@@ -103,7 +127,7 @@ Run `mcp_server.py` as a stdio process after starting the API. Example MCP confi
 }
 ```
 
-The MCP tools search products, retrieve a product, and create/get/confirm/cancel checkouts. There is no approval tool.
+The MCP tools search products, retrieve a product, create/get/confirm/cancel checkouts, and start/get/cancel browser runs or submit a sign-in code. There is no approval or Place order tool.
 
 ## Checkout safety and known gaps
 

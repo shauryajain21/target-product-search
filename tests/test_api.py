@@ -3,6 +3,7 @@ from typing import ClassVar
 from fastapi.testclient import TestClient
 
 from tps.api import create_app
+from tps.browser.runs import MemoryBrowserRunner, MemoryRunStore
 from tps.checkout import CheckoutStore
 
 AS_OF = "2025-01-02T03:04:05Z"
@@ -146,6 +147,195 @@ def test_final_total_tolerance_settings_are_wired_from_settings(tmp_path):
     assert response.status_code == 200
     assert response.json()["status"] == "blocked"
     assert response.json()["reason"] == "final_total_exceeds_estimate"
+
+
+def _create_handoff(client, headers):
+    created = client.post(
+        "/v1/checkouts",
+        headers=headers,
+        json={"items": [{"tcin": PRODUCT["tcin"], "quantity": 1}]},
+    )
+    checkout_id = created.json()["id"]
+    confirmed = client.post(f"/v1/checkouts/{checkout_id}/confirm", headers=headers)
+    assert confirmed.json()["status"] == "handoff"
+    return checkout_id
+
+
+def test_browser_run_start_idempotency_active_guard_and_get(tmp_path):
+    runner = MemoryBrowserRunner()
+    run_store = MemoryRunStore()
+    headers = {"Authorization": "Bearer agent-key"}
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            CheckoutStore(tmp_path / "state.db"),
+            {"API_KEYS": "agent-key"},
+            browser_runner=runner,
+            run_store=run_store,
+        )
+    )
+    assert (
+        client.post(
+            "/v1/checkouts/not-handoff/browser-runs",
+            json={"dry_run": False},
+        ).status_code
+        == 401
+    )
+    created = client.post(
+        "/v1/checkouts",
+        headers=headers,
+        json={"items": [{"tcin": PRODUCT["tcin"], "quantity": 1}]},
+    )
+    checkout_id = created.json()["id"]
+    not_handoff = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": False},
+    )
+    assert not_handoff.status_code == 409
+
+    assert client.post(f"/v1/checkouts/{checkout_id}/confirm", headers=headers).json()["status"] == "handoff"
+    start = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers={**headers, "Idempotency-Key": "run-1"},
+        json={"dry_run": False},
+    )
+    assert start.status_code == 200
+    run_id = start.json()["run_id"]
+    assert start.json()["as_of"] == AS_OF
+    assert runner.calls == [(run_id, checkout_id, created.json()["items"], False)]
+
+    replay = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers={**headers, "Idempotency-Key": "run-1"},
+        json={"dry_run": True},
+    )
+    assert replay.json()["run_id"] == run_id
+    assert replay.json()["dry_run"] is False
+    assert len(runner.calls) == 1
+    assert (
+        client.post(
+            f"/v1/checkouts/{checkout_id}/browser-runs",
+            headers=headers,
+            json={"dry_run": False},
+        ).status_code
+        == 409
+    )
+
+    fetched = client.get(f"/v1/browser-runs/{run_id}", headers=headers)
+    assert fetched.status_code == 200
+    assert fetched.json()["status"] == "starting"
+    assert fetched.json()["as_of"] == AS_OF
+    assert client.get(f"/v1/browser-runs/{run_id}").status_code == 401
+
+
+def test_browser_run_code_place_and_cancel_guards(tmp_path):
+    runner = MemoryBrowserRunner()
+    run_store = MemoryRunStore()
+    headers = {"Authorization": "Bearer agent-key"}
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            CheckoutStore(tmp_path / "state.db"),
+            {"API_KEYS": "agent-key", "ADMIN_KEY": "admin-key"},
+            browser_runner=runner,
+            run_store=run_store,
+        )
+    )
+    checkout_id = _create_handoff(client, headers)
+    run_id = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": False},
+    ).json()["run_id"]
+    state = run_store.get(run_id)
+    assert client.post(f"/v1/browser-runs/{run_id}/code", json={"code": "123456"}).status_code == 401
+    assert client.post(f"/v1/browser-runs/{run_id}/cancel").status_code == 401
+    state.update(status="needs_human", reason="captcha")
+    run_store.put(run_id, state)
+    assert client.post(f"/v1/browser-runs/{run_id}/code", headers=headers, json={"code": "123456"}).status_code == 409
+
+    state.update(status="needs_human", reason="sign_in_code")
+    run_store.put(run_id, state)
+    code = client.post(f"/v1/browser-runs/{run_id}/code", headers=headers, json={"code": "123456"})
+    assert code.status_code == 200
+    code_command = run_store.pop_commands(run_id)[0]
+    assert code_command["type"] == "code"
+    assert code_command["code"] == "123456"
+
+    state.update(status="awaiting_approval", reason=None, totals={"total": 43.44})
+    run_store.put(run_id, state)
+    assert (
+        client.post(
+            f"/v1/browser-runs/{run_id}/place",
+            headers=headers,
+            json={"expected_total": 43.44},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/v1/browser-runs/{run_id}/place",
+            json={"expected_total": 43.44},
+        ).status_code
+        == 401
+    )
+    admin_headers = {"Authorization": "Bearer admin-key"}
+    assert (
+        client.post(
+            f"/v1/browser-runs/{run_id}/place",
+            headers=admin_headers,
+            json={"expected_total": 43.46},
+        ).status_code
+        == 409
+    )
+    boundary = client.post(
+        f"/v1/browser-runs/{run_id}/place",
+        headers=admin_headers,
+        json={"expected_total": 43.45},
+    )
+    assert boundary.status_code == 200
+    place_command = run_store.pop_commands(run_id)[0]
+    assert place_command["type"] == "place"
+    assert place_command["expected_total"] == 43.45
+    lower_boundary = client.post(
+        f"/v1/browser-runs/{run_id}/place",
+        headers=admin_headers,
+        json={"expected_total": 43.43},
+    )
+    assert lower_boundary.status_code == 200
+    assert run_store.pop_commands(run_id)[0]["expected_total"] == 43.43
+    assert (
+        client.post(
+            f"/v1/browser-runs/{run_id}/place",
+            headers=admin_headers,
+            json={"expected_total": 43.42},
+        ).status_code
+        == 409
+    )
+
+    state.update(dry_run=True)
+    run_store.put(run_id, state)
+    assert (
+        client.post(
+            f"/v1/browser-runs/{run_id}/place",
+            headers=admin_headers,
+            json={"expected_total": 43.44},
+        ).status_code
+        == 409
+    )
+    state.update(dry_run=False, status="awaiting_approval")
+    run_store.put(run_id, state)
+    cancelled = client.post(f"/v1/browser-runs/{run_id}/cancel", headers=headers)
+    assert cancelled.status_code == 200
+    assert run_store.pop_commands(run_id)[0]["type"] == "cancel"
+
+
+def test_browser_run_routes_return_501_without_dependencies(tmp_path):
+    headers = {"Authorization": "Bearer agent-key"}
+    client = TestClient(create_app(FakeSearch(), CheckoutStore(tmp_path / "state.db"), {"API_KEYS": "agent-key"}))
+    response = client.get("/v1/browser-runs/missing", headers=headers)
+    assert response.status_code == 501
 
 
 def test_unconfigured_api_keys_return_503_and_legacy_search_shape_is_unchanged(tmp_path):

@@ -64,6 +64,27 @@ def _compact_checkout(checkout: dict[str, Any]) -> dict[str, Any]:
     return output
 
 
+def _compact_browser_run(run: dict[str, Any]) -> dict[str, Any]:
+    fields = (
+        "run_id",
+        "checkout_id",
+        "dry_run",
+        "status",
+        "reason",
+        "live_view_url",
+        "totals",
+        "final_total_check",
+        "order_id",
+        "charged_total",
+        "place_clicked",
+        "cart_restored",
+        "updated_at",
+        "log",
+        "as_of",
+    )
+    return {key: run.get(key) for key in fields if key in run}
+
+
 @mcp.tool()
 async def search_products(
     query: str,
@@ -150,6 +171,38 @@ async def cancel_checkout(checkout_id: str) -> str:
     """Cancel a checkout request that has not been confirmed."""
     payload = await _request("POST", f"checkouts/{checkout_id}/cancel")
     return json.dumps(_compact_checkout(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def start_browser_run(checkout_id: str, dry_run: bool = False) -> str:
+    """Start a managed Target browser run after confirming the checkout."""
+    payload = await _request(
+        "POST",
+        f"checkouts/{checkout_id}/browser-runs",
+        json={"dry_run": dry_run},
+    )
+    return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def get_browser_run(run_id: str) -> str:
+    """Get the latest status of a managed Target browser run."""
+    payload = await _request("GET", f"browser-runs/{run_id}")
+    return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def submit_sign_in_code(run_id: str, code: str) -> str:
+    """Submit a user-provided one-time Target sign-in code."""
+    payload = await _request("POST", f"browser-runs/{run_id}/code", json={"code": code})
+    return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def cancel_browser_run(run_id: str) -> str:
+    """Cancel a managed Target browser run before an order is placed."""
+    payload = await _request("POST", f"browser-runs/{run_id}/cancel")
+    return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
 
 
 if __name__ == "__main__":

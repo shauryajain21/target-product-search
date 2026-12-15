@@ -10,9 +10,11 @@ from pathlib import Path
 import modal
 
 import index as index_module
+from tps.modal_names import modal_names
 from tps.refresh import run_refresh
 
-APP_NAME = "target-product-refresh"
+MODAL_NAMES = modal_names()
+APP_NAME = MODAL_NAMES["TPS_REFRESH_APP"]
 DATA_DIR = index_module.DATA_DIR
 vol = index_module.vol
 app = modal.App(APP_NAME)

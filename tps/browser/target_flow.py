@@ -1,0 +1,492 @@
+"""Human-gated Target browser checkout with best-effort cart restoration."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import re
+import time
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from .selectors import TargetSelectors as Selectors
+
+TARGET_HOME = "https://www.target.com"
+TARGET_CART = f"{TARGET_HOME}/cart"
+TARGET_CHECKOUT = f"{TARGET_HOME}/checkout"
+
+
+class _FlowStop(Exception):
+    pass
+
+
+class TargetCheckoutFlow:
+    def __init__(
+        self,
+        page,
+        state_writer,
+        command_reader,
+        api_client,
+        state: dict[str, Any],
+        items: list[dict[str, Any]],
+        email: str,
+        password: str,
+        profile_dir: str | Path,
+        *,
+        sleep=asyncio.sleep,
+        clock=time.monotonic,
+        poll_interval: float = 3,
+        captcha_timeout: float = 600,
+        code_timeout: float = 600,
+        approval_timeout: float = 900,
+    ):
+        self.page = page
+        self.state_writer = state_writer
+        self.command_reader = command_reader
+        self.api_client = api_client
+        self.state = dict(state)
+        self.items = items
+        self.email = email
+        self.password = password
+        self.profile_dir = Path(profile_dir)
+        self.sleep = sleep
+        self.clock = clock
+        self.poll_interval = poll_interval
+        self.captcha_timeout = captcha_timeout
+        self.code_timeout = code_timeout
+        self.approval_timeout = approval_timeout
+        self._saved_for_later: list[dict[str, str]] = []
+        self._added_tcins: set[str] = set()
+
+    async def _update(self, **fields) -> None:
+        self.state.update(fields)
+        self.state["updated_at"] = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        result = self.state_writer(dict(self.state))
+        if inspect.isawaitable(result):
+            await result
+
+    async def _log(self, message: str, **fields) -> None:
+        lines = [*self.state.get("log", []), message]
+        await self._update(log=lines[-20:], **fields)
+
+    async def _stop(self, status: str, reason: str, message: str) -> None:
+        await self._log(message, status=status, reason=reason)
+        raise _FlowStop
+
+    async def _commands(self) -> list[dict[str, Any]]:
+        result = self.command_reader()
+        if inspect.isawaitable(result):
+            result = await result
+        return list(result or [])
+
+    async def _wait_for_command(
+        self,
+        command_type: str,
+        timeout: float,
+        expected_total: float | None = None,
+    ) -> dict[str, Any] | None:
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            for command in await self._commands():
+                if command.get("type") == "cancel":
+                    await self._stop("cancelled", "cancelled", "Cancellation requested")
+                if command.get("type") != command_type:
+                    continue
+                if expected_total is not None:
+                    try:
+                        supplied_total = Decimal(str(command["expected_total"]))
+                        checked_total = Decimal(str(expected_total))
+                    except (KeyError, TypeError, ValueError, InvalidOperation):
+                        continue
+                    if not supplied_total.is_finite() or abs(supplied_total - checked_total) > Decimal("0.01"):
+                        continue
+                return command
+            await self._wait_for_captcha(self.state.get("status", "starting"))
+            await self.sleep(min(self.poll_interval, max(0, deadline - self.clock())))
+        return None
+
+    async def _captcha_present(self) -> bool:
+        text = (await Selectors.body_text(self.page)).lower()
+        return any(
+            phrase in text
+            for phrase in ("captcha", "verify you're human", "verify you are human", "press & hold", "press and hold")
+        )
+
+    async def _wait_for_captcha(self, resume_status: str) -> None:
+        if not await self._captcha_present():
+            return
+        await self._log(
+            "Human verification required; waiting for the challenge to clear",
+            status="needs_human",
+            reason="captcha",
+        )
+        deadline = self.clock() + self.captcha_timeout
+        while self.clock() < deadline:
+            for command in await self._commands():
+                if command.get("type") == "cancel":
+                    await self._stop("cancelled", "cancelled", "Cancellation requested")
+            if not await self._captcha_present():
+                await self._log("Human verification cleared", status=resume_status, reason=None)
+                return
+            await self.sleep(min(self.poll_interval, max(0, deadline - self.clock())))
+        await self._stop("failed", "timeout", "Human verification timed out")
+
+    async def _visible(self, locator) -> bool:
+        return await locator.count() > 0 and await locator.first.is_visible()
+
+    async def _first_visible(self, locators):
+        for locator in locators:
+            if await self._visible(locator):
+                return locator.first
+        return None
+
+    async def _sign_in(self) -> None:
+        await self._log("Opening Target", status="signing_in", reason=None)
+        await self.page.goto(TARGET_HOME, wait_until="domcontentloaded")
+        await self._wait_for_captcha("signing_in")
+        sign_in = await self._first_visible(Selectors.sign_in_controls(self.page))
+        if sign_in is None:
+            return
+        if not self.email or not self.password:
+            await self._stop("failed", "sign_in_unavailable", "Target sign-in credentials are unavailable")
+        await sign_in.click()
+        await self._wait_for_captcha("signing_in")
+
+        email_field = Selectors.email_field(self.page)
+        if await self._visible(email_field):
+            await email_field.first.fill(self.email)
+            submit = Selectors.sign_in_submit(self.page)
+            if await self._visible(submit):
+                await submit.first.click()
+            await self._wait_for_captcha("signing_in")
+
+        password_field = Selectors.password_field(self.page)
+        if await self._visible(password_field):
+            await password_field.first.fill(self.password)
+            submit = Selectors.sign_in_submit(self.page)
+            if not await self._visible(submit):
+                await self._unknown_page("sign_in")
+            await submit.first.click()
+            await self._wait_for_captcha("signing_in")
+
+        code_field = Selectors.verification_field(self.page)
+        if await self._visible(code_field):
+            await self._log(
+                "Waiting for the requested one-time sign-in code",
+                status="needs_human",
+                reason="sign_in_code",
+            )
+            command = await self._wait_for_command("code", self.code_timeout)
+            if command is None:
+                await self._stop("failed", "timeout", "Sign-in code timed out")
+            code = command.get("code")
+            if not isinstance(code, str) or not code.strip():
+                await self._stop("failed", "sign_in_code", "Sign-in code was empty")
+            await code_field.first.fill(code.strip())
+            submit = Selectors.sign_in_submit(self.page)
+            if await self._visible(submit):
+                await submit.first.click()
+            await self._wait_for_captcha("signing_in")
+        await self._log("Target sign-in step complete", status="starting", reason=None)
+
+    async def _unknown_page(self, step: str) -> None:
+        screenshot_dir = self.profile_dir / "run-screenshots"
+        screenshot_dir.mkdir(parents=True, exist_ok=True)
+        screenshot = screenshot_dir / f"{self.state['run_id']}-{step}.png"
+        try:
+            await self.page.screenshot(path=str(screenshot), full_page=True)
+            path = str(screenshot)
+        except Exception:  # noqa: BLE001
+            path = None
+        if path:
+            await self._update(screenshot_path=path)
+        await self._stop(
+            "failed",
+            "page_changed",
+            "Target page did not match the expected checkout step",
+        )
+
+    async def _open_cart(self) -> None:
+        await self.page.goto(TARGET_CART, wait_until="domcontentloaded")
+        await self._wait_for_captcha("adding_items")
+
+    async def _save_existing_cart_items(self) -> None:
+        rows = Selectors.cart_item_rows(self.page)
+        initial_count = await rows.count()
+        found_cart_row = False
+        for index in range(initial_count - 1, -1, -1):
+            row = rows.nth(index)
+            save_button = Selectors.save_for_later(row)
+            if not await self._visible(save_button):
+                if await self._visible(Selectors.remove_item(row)) or await self._visible(
+                    Selectors.quantity_control(row)
+                ):
+                    found_cart_row = True
+                continue
+            found_cart_row = True
+            links = Selectors.row_links(row)
+            href = await links.first.get_attribute("href") if await links.count() else ""
+            title = (await links.first.inner_text()).strip() if await links.count() else ""
+            await save_button.first.click()
+            self._saved_for_later.append({"href": href or "", "title": title})
+            await self._update(saved_for_later=list(self._saved_for_later))
+        if found_cart_row and not self._saved_for_later:
+            await self._unknown_page("cart")
+
+    async def _add_item(self, item: dict[str, Any]) -> None:
+        tcin = str(item.get("tcin", ""))
+        try:
+            quantity = int(item.get("quantity", 0))
+        except (TypeError, ValueError):
+            quantity = 0
+        if not tcin.isdigit() or quantity < 1:
+            await self._stop("failed", "page_changed", "Checkout item data was invalid")
+        await self.page.goto(f"{TARGET_HOME}/p/-/A-{tcin}", wait_until="domcontentloaded")
+        await self._wait_for_captcha("adding_items")
+        body = (await Selectors.body_text(self.page)).lower()
+        if any(text in body for text in ("out of stock", "currently unavailable", "sold out")):
+            await self._stop("failed", "out_of_stock", "A requested item is out of stock")
+        if re.search(r"shipping.{0,40}not available|not available.{0,40}shipping", body):
+            await self._stop("failed", "not_shippable", "Shipping is not available for a requested item")
+        if re.search(r"\$35\s*minimum|minimum.{0,30}\$35", body):
+            await self._stop("failed", "below_shipping_minimum", "Target requires a $35 shipping minimum")
+
+        shipping = Selectors.shipping_option(self.page)
+        if await self._visible(shipping):
+            await shipping.first.click()
+        else:
+            shipping = Selectors.shipping_button(self.page)
+            if not await self._visible(shipping):
+                await self._unknown_page("product")
+            await shipping.first.click()
+        quantity_control = Selectors.quantity_control(self.page)
+        if await self._visible(quantity_control):
+            await quantity_control.first.select_option(str(quantity))
+        add_button = Selectors.add_to_cart(self.page)
+        if not await self._visible(add_button):
+            await self._unknown_page("product")
+        await add_button.first.click()
+        await self._wait_for_captcha("adding_items")
+        self._added_tcins.add(tcin)
+        await self._update(added_tcins=sorted(self._added_tcins))
+
+    async def _row_href(self, row) -> str:
+        links = Selectors.row_links(row)
+        return (await links.first.get_attribute("href") or "") if await links.count() else ""
+
+    async def _row_quantity(self, row) -> int | None:
+        control = Selectors.quantity_control(row)
+        if await self._visible(control):
+            try:
+                return int(await control.first.input_value())
+            except (TypeError, ValueError):
+                return None
+        text = await row.inner_text()
+        match = re.search(r"(?:quantity|qty)\s*:?\s*(\d+)", text, re.IGNORECASE)
+        return int(match.group(1)) if match else None
+
+    async def _verify_cart(self) -> None:
+        expected: dict[str, int] = {}
+        for item in self.items:
+            tcin = str(item["tcin"])
+            expected[tcin] = expected.get(tcin, 0) + int(item["quantity"])
+        found = {tcin: 0 for tcin in expected}
+        rows = Selectors.cart_item_rows(self.page)
+        for index in range(await rows.count()):
+            row = rows.nth(index)
+            if await self._visible(Selectors.move_to_cart(row)):
+                continue
+            href = await self._row_href(row)
+            for tcin in expected:
+                if f"A-{tcin}" not in href:
+                    continue
+                quantity = await self._row_quantity(row)
+                if quantity is None:
+                    await self._unknown_page("cart")
+                found[tcin] += quantity
+        if found != expected:
+            await self._unknown_page("cart")
+
+    @staticmethod
+    def _money_after(text: str, labels: tuple[str, ...]) -> float | None:
+        for label in labels:
+            match = re.search(
+                rf"(?<![A-Za-z])(?:{label})(?![A-Za-z])[^$]*\$\s*([\d,]+(?:\.\d{{2}})?)",
+                text,
+                re.IGNORECASE,
+            )
+            if match:
+                try:
+                    return round(float(match.group(1).replace(",", "")), 2)
+                except ValueError:
+                    return None
+        return None
+
+    async def _read_totals(self) -> dict[str, float | None]:
+        text = await Selectors.body_text(self.page)
+        shipping = self._money_after(text, (r"shipping",))
+        if shipping is None and re.search(r"shipping[^.\n]{0,20}free", text, re.IGNORECASE):
+            shipping = 0.0
+        return {
+            "subtotal": self._money_after(text, (r"subtotal",)),
+            "shipping": shipping,
+            "tax": self._money_after(text, (r"tax",)),
+            "total": self._money_after(text, (r"order total", r"total")),
+        }
+
+    async def _record_final_total(self) -> None:
+        response = await self.api_client.record_final_total(
+            self.state["checkout_id"],
+            self.state["totals"]["total"],
+            idempotency_key=f"{self.state['run_id']}-final",
+        )
+        status = response.get("status")
+        reason = response.get("reason")
+        await self._update(final_total_check={"status": status, "reason": reason})
+        if status != "handoff":
+            await self._stop(
+                "failed",
+                "final_total_blocked",
+                "Target's displayed total did not pass the checkout guardrail",
+            )
+
+    async def _remove_run_items(self) -> None:
+        rows = Selectors.cart_item_rows(self.page)
+        for index in range(await rows.count() - 1, -1, -1):
+            row = rows.nth(index)
+            if await self._visible(Selectors.move_to_cart(row)):
+                continue
+            href = await self._row_href(row)
+            if not any(f"A-{tcin}" in href for tcin in self._added_tcins):
+                continue
+            remove_button = Selectors.remove_item(row)
+            if await self._visible(remove_button):
+                await remove_button.first.click()
+
+    async def _move_saved_items_back(self) -> None:
+        if not self._saved_for_later:
+            return
+        rows = Selectors.cart_item_rows(self.page)
+        for saved in self._saved_for_later:
+            for index in range(await rows.count()):
+                row = rows.nth(index)
+                move_button = Selectors.move_to_cart(row)
+                if not await self._visible(move_button):
+                    continue
+                href = await self._row_href(row)
+                links = Selectors.row_links(row)
+                title = (await links.first.inner_text()).strip() if await links.count() else ""
+                if saved["href"] and href != saved["href"] and not href.endswith(saved["href"]):
+                    continue
+                if not saved["href"] and title != saved["title"]:
+                    continue
+                await move_button.first.click()
+                break
+
+    async def _restore_cart(self) -> None:
+        if self.state.get("cart_restored"):
+            return
+        try:
+            await self._open_cart()
+            await self._remove_run_items()
+            await self._move_saved_items_back()
+            await self._update(cart_restored=True)
+            await self._log("Cart restored")
+        except Exception:  # noqa: BLE001
+            await self._update(cart_restored=False)
+
+    async def _place(self) -> None:
+        if self.state.get("dry_run"):
+            await self._stop("dry_run_complete", None, "Dry run complete; order was not placed")
+        if self.state.get("place_clicked"):
+            await self._stop("failed", "place_already_clicked", "Refusing a second Place your order click")
+        await self._update(status="placing", reason=None, place_clicked=True)
+        await self._log("Human approval received; placing the order")
+        button = Selectors.place_order(self.page)
+        if not await self._visible(button):
+            await self._unknown_page("place-order")
+        await button.first.click()
+        await self._wait_for_captcha("placing")
+        body = await Selectors.body_text(self.page)
+        order_match = re.search(
+            r"(?:order(?:\s+number)?\s*#?\s*[:#]?\s*)(?=[A-Z0-9-]*\d)([A-Z0-9-]{6,})",
+            body,
+            re.IGNORECASE,
+        )
+        order_id = order_match.group(1) if order_match else None
+        charged_total = self._money_after(body, (r"total charged", r"order total", r"total"))
+        if not order_id or charged_total is None:
+            await self._unknown_page("confirmation")
+        await self._update(order_id=order_id, charged_total=charged_total)
+        response = await self.api_client.complete(
+            self.state["checkout_id"],
+            order_id,
+            charged_total,
+            idempotency_key=f"{self.state['run_id']}-complete",
+        )
+        if response.get("status") != "placed":
+            await self._stop("failed", "order_record_failed", "Target order was placed but could not be recorded")
+        try:
+            await self.page.goto(TARGET_CART, wait_until="domcontentloaded")
+            await self._move_saved_items_back()
+            await self._update(cart_restored=True)
+        except Exception:  # noqa: BLE001
+            await self._update(cart_restored=False)
+        await self._log("Target order recorded", status="placed", reason=None)
+
+    async def _run_steps(self) -> None:
+        await self._sign_in()
+        await self._log("Checking existing cart", status="adding_items", reason=None)
+        await self._open_cart()
+        await self._save_existing_cart_items()
+        for item in self.items:
+            for command in await self._commands():
+                if command.get("type") == "cancel":
+                    await self._stop("cancelled", "cancelled", "Cancellation requested")
+            await self._add_item(item)
+        await self._open_cart()
+        await self._verify_cart()
+        await self._log("Cart items verified", status="at_checkout")
+        await self.page.goto(TARGET_CHECKOUT, wait_until="domcontentloaded")
+        await self._wait_for_captcha("at_checkout")
+        body = (await Selectors.body_text(self.page)).lower()
+        totals = await self._read_totals()
+        await self._update(totals=totals)
+        if any(phrase in body for phrase in ("add shipping address", "no saved address", "select an address")):
+            await self._stop("failed", "no_saved_address", "No saved shipping address is available")
+        if any(
+            phrase in body for phrase in ("add a payment method", "add payment method", "no saved card", "add a card")
+        ):
+            await self._stop("failed", "no_saved_payment", "No saved payment method is available")
+        if totals["total"] is None:
+            await self._unknown_page("checkout")
+        await self._record_final_total()
+        if self.state.get("dry_run"):
+            await self._restore_cart()
+            await self._log("Dry run complete; no order placed", status="dry_run_complete", reason=None)
+            return
+        await self._log("Waiting for human approval", status="awaiting_approval", reason=None)
+        command = await self._wait_for_command("place", self.approval_timeout, totals["total"])
+        if command is None:
+            await self._restore_cart()
+            await self._stop("expired", "timeout", "Approval window expired; no order was placed")
+        await self._place()
+
+    async def run(self) -> dict[str, Any]:
+        try:
+            await self._log("Browser run started", status="starting", reason=None)
+            await self._run_steps()
+        except _FlowStop:
+            pass
+        except Exception:  # noqa: BLE001
+            await self._log(
+                "Browser flow stopped after an unexpected page or worker error",
+                status="failed",
+                reason="page_changed",
+            )
+        finally:
+            if self.state.get("status") != "placed" and not self.state.get("cart_restored"):
+                await self._restore_cart()
+        return dict(self.state)

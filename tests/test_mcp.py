@@ -17,8 +17,13 @@ def test_mcp_lists_expected_tools_without_admin_approval(monkeypatch):
         "record_final_total",
         "complete_checkout",
         "cancel_checkout",
+        "start_browser_run",
+        "get_browser_run",
+        "submit_sign_in_code",
+        "cancel_browser_run",
     }
     assert "approve" not in names
+    assert not any("place" in name for name in names)
 
 
 def test_search_tool_calls_authenticated_api_and_returns_compact_products(monkeypatch):
@@ -109,3 +114,41 @@ def test_browser_completion_tools_call_final_total_and_complete_routes(monkeypat
     assert final_total["final_total_ok"] is True
     assert completed["order_id"] == "ORDER-1"
     assert completed["placed_total"] == 20
+
+
+def test_browser_run_tools_call_authenticated_routes_without_place_tool(monkeypatch):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if request.url.path.endswith("/browser-runs"):
+            payload = {"run_id": "run-1", "status": "starting", "as_of": "2025-01-02T03:04:05Z"}
+        elif request.url.path.endswith("/code"):
+            payload = {"run_id": "run-1", "status": "needs_human", "reason": "sign_in_code"}
+        elif request.url.path.endswith("/cancel"):
+            payload = {"run_id": "run-1", "status": "cancelled"}
+        else:
+            payload = {"run_id": "run-1", "status": "awaiting_approval", "totals": {"total": 43.44}}
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setenv("TPS_API_URL", "http://search.test")
+    monkeypatch.setenv("TPS_API_KEY", "agent-key")
+    monkeypatch.setattr(mcp_server, "_transport", httpx.MockTransport(handle))
+    started = json.loads(asyncio.run(mcp_server.start_browser_run("checkout-1", dry_run=True)))
+    fetched = json.loads(asyncio.run(mcp_server.get_browser_run("run-1")))
+    coded = json.loads(asyncio.run(mcp_server.submit_sign_in_code("run-1", "123456")))
+    cancelled = json.loads(asyncio.run(mcp_server.cancel_browser_run("run-1")))
+
+    assert [request.url.path for request in requests] == [
+        "/v1/checkouts/checkout-1/browser-runs",
+        "/v1/browser-runs/run-1",
+        "/v1/browser-runs/run-1/code",
+        "/v1/browser-runs/run-1/cancel",
+    ]
+    assert all(request.headers["authorization"] == "Bearer agent-key" for request in requests)
+    assert json.loads(requests[0].content) == {"dry_run": True}
+    assert json.loads(requests[2].content) == {"code": "123456"}
+    assert started["status"] == "starting"
+    assert fetched["status"] == "awaiting_approval"
+    assert coded["reason"] == "sign_in_code"
+    assert cancelled["status"] == "cancelled"

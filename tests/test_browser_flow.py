@@ -1,0 +1,302 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from tps.browser.target_flow import TargetCheckoutFlow
+
+pytest.importorskip("playwright.async_api")
+
+SITE_HTML = r"""<!doctype html>
+<html><body><main id="app"></main><script>
+const app = document.getElementById("app");
+const readState = () => JSON.parse(sessionStorage.getItem("cart-state") || '{"cart":[],"saved":[],"place_count":0}');
+const writeState = (state) => sessionStorage.setItem("cart-state", JSON.stringify(state));
+const price = (value) => "$" + value.toFixed(2);
+const path = window.location.pathname;
+const product = path.match(/A-(\d+)/);
+const scenario = sessionStorage.getItem("scenario") || "normal";
+const makeRow = (item, saved) => `<li>
+  <a href="/p/-/A-${item.tcin}">Item ${item.tcin}</a>
+  <select aria-label="Quantity">${[1,2,3,4,5].map(n => `<option value="${n}" ${n === item.quantity ? "selected" : ""}>${n}</option>`).join("")}</select>
+  ${saved ? '<button type="button" data-move>Move to cart</button>' : '<button type="button" data-save>Save for later</button><button type="button" data-remove>Remove</button>'}
+</li>`;
+function renderCart() {
+  const state = readState();
+  app.innerHTML = `<h1>Your cart</h1>
+    ${state.cart.length ? `<ul id="cart-items">${state.cart.map(item => makeRow(item, false)).join("")}</ul>` : "<p>Your cart is empty</p>"}
+    <h2>Saved for later</h2>
+    <ul id="saved-items">${state.saved.map(item => makeRow(item, true)).join("")}</ul>`;
+  app.querySelectorAll("[data-save]").forEach(button => button.onclick = () => {
+    const row = button.closest("li");
+    const tcin = row.querySelector("a").getAttribute("href").match(/A-(\d+)/)[1];
+    const quantity = Number(row.querySelector("select").value);
+    const next = readState();
+    next.cart = next.cart.filter(item => item.tcin !== tcin);
+    next.saved.push({tcin, quantity});
+    writeState(next);
+    renderCart();
+  });
+  app.querySelectorAll("[data-remove]").forEach(button => button.onclick = () => {
+    const row = button.closest("li");
+    const tcin = row.querySelector("a").getAttribute("href").match(/A-(\d+)/)[1];
+    const next = readState();
+    next.cart = next.cart.filter(item => item.tcin !== tcin);
+    writeState(next);
+    renderCart();
+  });
+  app.querySelectorAll("[data-move]").forEach(button => button.onclick = () => {
+    const row = button.closest("li");
+    const tcin = row.querySelector("a").getAttribute("href").match(/A-(\d+)/)[1];
+    const next = readState();
+    const item = next.saved.find(value => value.tcin === tcin);
+    next.saved = next.saved.filter(value => value.tcin !== tcin);
+    if (item) next.cart.push(item);
+    writeState(next);
+    renderCart();
+  });
+}
+if (path === "/" || path === "") {
+  app.innerHTML = `<h1>Target</h1><a href="/cart">Cart</a>`;
+  if (scenario === "captcha" && !sessionStorage.getItem("captcha-cleared")) {
+    app.innerHTML += '<div id="challenge">Verify you are human</div>';
+  }
+} else if (product) {
+  const tcin = product[1];
+  if (tcin === "2") {
+    app.innerHTML = "<h1>Item 2</h1><p>Shipping Not available for this item</p>";
+  } else if (tcin === "3") {
+    app.innerHTML = "<h1>Item 3</h1><p>This order has a $35 minimum</p>";
+  } else {
+    app.innerHTML = `<h1>Item ${tcin}</h1>
+      <input type="radio" id="shipping" name="fulfillment" value="shipping" checked>
+      <label for="shipping">Shipping</label>
+      <label>Quantity <select aria-label="Quantity">${[1,2,3,4,5].map(n => `<option value="${n}">${n}</option>`).join("")}</select></label>
+      <button id="add">Add to cart</button>`;
+    document.getElementById("add").onclick = () => {
+      const state = readState();
+      state.cart.push({tcin, quantity: Number(app.querySelector('[aria-label="Quantity"]').value)});
+      writeState(state);
+    };
+  }
+} else if (path === "/cart") {
+  renderCart();
+} else if (path === "/checkout") {
+  const state = readState();
+  const subtotal = state.cart.reduce((sum, item) => sum + item.quantity * 10, 0);
+  const tax = Math.round(subtotal * 0.08 * 100) / 100;
+  const total = subtotal + tax;
+  app.innerHTML = `<h1>Checkout</h1>
+    <p>Subtotal ${price(subtotal)}</p><p>Shipping $0.00</p><p>Tax ${price(tax)}</p>
+    <p>Order total ${price(total)}</p><p>Shipping address: Saved address</p>
+    <p>Payment method: Visa ending 1234</p><button id="place">Place your order</button>`;
+  document.getElementById("place").onclick = async () => {
+    await window.__tpsPlaceClick?.();
+    const next = readState();
+    next.place_count += 1;
+    next.cart = [];
+    writeState(next);
+    window.location.href = "/confirmation";
+  };
+} else if (path === "/confirmation") {
+  app.innerHTML = "<h1>Order placed</h1><p>Order number: 123-4567890-1234567</p><p>Total charged $10.80</p>";
+}
+</script></body></html>"""
+
+
+class FakeApi:
+    def __init__(self, final_status="handoff", final_reason=None):
+        self.final_status = final_status
+        self.final_reason = final_reason
+        self.final_calls = []
+        self.complete_calls = []
+
+    async def record_final_total(self, checkout_id, total, idempotency_key):
+        self.final_calls.append((checkout_id, total, idempotency_key))
+        return {"status": self.final_status, "reason": self.final_reason}
+
+    async def complete(self, checkout_id, order_id, total, idempotency_key):
+        self.complete_calls.append((checkout_id, order_id, total, idempotency_key))
+        return {"status": "placed"}
+
+
+def _initial_state(dry_run=False):
+    return {
+        "run_id": "run-test",
+        "checkout_id": "checkout-test",
+        "dry_run": dry_run,
+        "status": "starting",
+        "reason": None,
+        "live_view_url": "https://live.test/vnc.html",
+        "totals": {"subtotal": None, "shipping": None, "tax": None, "total": None},
+        "final_total_check": {"status": None, "reason": None},
+        "order_id": None,
+        "charged_total": None,
+        "place_clicked": False,
+        "cart_restored": False,
+        "updated_at": "2025-01-02T03:04:05Z",
+        "log": [],
+    }
+
+
+async def _run_flow(
+    tmp_path: Path,
+    *,
+    tcin="1",
+    dry_run=False,
+    initial_cart=None,
+    final_status="handoff",
+    final_reason=None,
+    auto_place=False,
+    challenge=False,
+):
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as playwright:
+        try:
+            browser = await playwright.chromium.launch(headless=True)
+        except PlaywrightError:
+            pytest.skip("Playwright Chromium is not installed")
+        context = await browser.new_context()
+        state = _initial_state(dry_run)
+        place_state_at_click = []
+        await context.expose_function(
+            "__tpsPlaceClick",
+            lambda: place_state_at_click.append(state.get("place_clicked")),
+        )
+        scenario_value = json.dumps("captcha" if challenge else "normal")
+        cart_value = json.dumps(json.dumps({"cart": initial_cart or [], "saved": [], "place_count": 0}))
+        await context.add_init_script(
+            f"""if (sessionStorage.getItem("cart-state") === null) {{
+              sessionStorage.setItem("cart-state", {cart_value});
+            }}
+            if (sessionStorage.getItem("scenario") === null) {{
+              sessionStorage.setItem("scenario", {scenario_value});
+            }}"""
+        )
+        page = await context.new_page()
+
+        async def fulfill_target(route):
+            await route.fulfill(status=200, content_type="text/html", body=SITE_HTML)
+
+        await page.route("https://www.target.com/**", fulfill_target)
+        writes = []
+
+        def state_writer(updated):
+            state.clear()
+            state.update(updated)
+            writes.append(json.loads(json.dumps(updated)))
+
+        commands = []
+        sent_place = False
+
+        def command_reader():
+            nonlocal sent_place
+            result = list(commands)
+            commands.clear()
+            if auto_place and state["status"] == "awaiting_approval" and not sent_place:
+                sent_place = True
+                result.extend(
+                    [
+                        {"type": "place", "expected_total": 10.8},
+                        {"type": "place", "expected_total": 10.8},
+                    ]
+                )
+            return result
+
+        api = FakeApi(final_status, final_reason)
+        flow = TargetCheckoutFlow(
+            page,
+            state_writer,
+            command_reader,
+            api,
+            state,
+            [{"tcin": tcin, "quantity": 1}],
+            "buyer@example.com",
+            "not-logged-to-output",
+            tmp_path,
+            poll_interval=0.01,
+            captcha_timeout=1,
+            code_timeout=0.05,
+            approval_timeout=0.1,
+        )
+        task = asyncio.create_task(flow.run())
+        if challenge:
+            for _ in range(100):
+                if state.get("status") == "needs_human":
+                    break
+                await asyncio.sleep(0.01)
+            assert state["status"] == "needs_human"
+            assert state["reason"] == "captcha"
+            await page.evaluate(
+                """() => {
+                  sessionStorage.setItem("captcha-cleared", "1");
+                  document.getElementById("challenge")?.remove();
+                }"""
+            )
+        result = await task
+        cart_state = await page.evaluate('() => JSON.parse(sessionStorage.getItem("cart-state"))')
+        await context.close()
+        await browser.close()
+        return result, api, cart_state, writes, place_state_at_click
+
+
+def test_target_flow_places_once_after_approval(tmp_path):
+    result, api, cart, writes, place_state_at_click = asyncio.run(_run_flow(tmp_path, auto_place=True))
+    assert result["status"] == "placed"
+    assert result["place_clicked"] is True
+    assert result["order_id"] == "123-4567890-1234567"
+    assert result["charged_total"] == 10.8
+    assert cart["place_count"] == 1
+    assert place_state_at_click == [True]
+    assert any(write["status"] == "awaiting_approval" for write in writes)
+    assert api.final_calls == [("checkout-test", 10.8, "run-test-final")]
+    assert api.complete_calls == [("checkout-test", "123-4567890-1234567", 10.8, "run-test-complete")]
+    assert any(write["place_clicked"] for write in writes)
+
+
+def test_target_flow_dry_run_restores_cart_without_placing(tmp_path):
+    existing = [{"tcin": "9", "quantity": 2}]
+    result, api, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, dry_run=True, initial_cart=existing))
+    assert result["status"] == "dry_run_complete"
+    assert result["cart_restored"] is True
+    assert result["place_clicked"] is False
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+    assert cart["cart"] == existing
+    assert api.final_calls
+    assert api.complete_calls == []
+
+
+def test_target_flow_captcha_waits_for_human_then_clears(tmp_path):
+    result, _, _, _, _ = asyncio.run(_run_flow(tmp_path, dry_run=True, challenge=True))
+    assert result["status"] == "dry_run_complete"
+    assert any("Human verification cleared" in line for line in result["log"])
+
+
+@pytest.mark.parametrize(
+    ("tcin", "reason"),
+    [("2", "not_shippable"), ("3", "below_shipping_minimum")],
+)
+def test_target_flow_shipping_restrictions_restore_cart(tmp_path, tcin, reason):
+    result, api, cart, _, _ = asyncio.run(_run_flow(tmp_path, tcin=tcin))
+    assert result["status"] == "failed"
+    assert result["reason"] == reason
+    assert result["cart_restored"] is True
+    assert cart["cart"] == []
+    assert api.final_calls == []
+
+
+def test_target_flow_final_total_block_restores_cart(tmp_path):
+    result, api, cart, _, _ = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, final_status="blocked", final_reason="spend_max_per_day")
+    )
+    assert result["status"] == "failed"
+    assert result["reason"] == "final_total_blocked"
+    assert result["final_total_check"] == {"status": "blocked", "reason": "spend_max_per_day"}
+    assert result["cart_restored"] is True
+    assert result["place_clicked"] is False
+    assert cart["cart"] == []
+    assert api.complete_calls == []
