@@ -65,10 +65,11 @@ def scheduled_refresh() -> dict:
 
 
 @app.local_entrypoint()
-def main(upload: list[str] | None = None):
-    if upload:
+def main(upload: str = ""):
+    filenames = [filename.strip() for filename in upload.split(",") if filename.strip()]
+    if filenames:
         with vol.batch_upload(force=True) as batch:
-            for filename in upload:
+            for filename in filenames:
                 path = Path(filename)
                 if not path.is_file() or path.suffix.lower() not in {".json", ".jsonl", ".parquet"}:
                     raise ValueError(f"Not a supported delivery file: {filename}")

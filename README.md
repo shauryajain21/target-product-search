@@ -78,7 +78,7 @@ The Modal serve app reads `API_KEYS` and `ADMIN_KEY` from the `target-search-key
 Create the volume `target-poc-data` and the `target-search-keys` secret before deployment. Upload only delivered files; the upload entrypoint immediately runs the refresh and index rebuild if the catalog changed.
 
 ```bash
-modal run refresh.py --upload sample_100_target_1p.json sample_100.json
+modal run refresh.py --upload sample_100_target_1p.json,sample_100.json
 modal deploy serve.py
 modal deploy refresh.py
 ```
