@@ -395,6 +395,43 @@ def test_browser_run_refuses_checkout_after_place_was_clicked(tmp_path):
         assert response.json()["detail"] == "An order may already have been placed for this checkout"
 
 
+def test_stale_browser_run_expires_and_allows_a_new_run(tmp_path):
+    runner = MemoryBrowserRunner()
+    run_store = MemoryRunStore()
+    headers = {"Authorization": "Bearer agent-key"}
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            CheckoutStore(tmp_path / "state.db"),
+            {"API_KEYS": "agent-key"},
+            browser_runner=runner,
+            run_store=run_store,
+        )
+    )
+    checkout_id = _create_handoff(client, headers)
+    old_run_id = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": True},
+    ).json()["run_id"]
+    state = run_store.get(old_run_id)
+    state["updated_at"] = "2020-01-01T00:00:00Z"
+    run_store.put(old_run_id, state)
+
+    response = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["run_id"] != old_run_id
+    stale = run_store.get(old_run_id)
+    assert stale["status"] == "expired"
+    assert stale["reason"] == "worker_lost"
+    assert run_store.get(f"browser-active:{checkout_id}") == response.json()["run_id"]
+
+
 def test_browser_run_routes_return_501_without_dependencies(tmp_path):
     headers = {"Authorization": "Bearer agent-key"}
     client = TestClient(create_app(FakeSearch(), CheckoutStore(tmp_path / "state.db"), {"API_KEYS": "agent-key"}))

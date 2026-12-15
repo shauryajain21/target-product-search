@@ -6,7 +6,7 @@ import os
 import re
 import threading
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -126,6 +126,15 @@ def create_app(
     def validate_browser_run_id(run_id: str):
         if not _BROWSER_RUN_ID.fullmatch(run_id):
             raise HTTPException(404, "Browser run not found")
+
+    def browser_run_is_stale(state: dict[str, Any]) -> bool:
+        try:
+            updated_at = datetime.fromisoformat(str(state.get("updated_at")).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=UTC)
+        return datetime.now(UTC) - updated_at > timedelta(minutes=45)
 
     def browser_run_response(state: dict[str, Any]) -> dict[str, Any]:
         response = {**state, "as_of": _as_of(search)}
@@ -328,6 +337,21 @@ def create_app(
             active_state = run_store.get(active_id) if active_id else None
             if active_state and active_state.get("place_clicked"):
                 raise HTTPException(409, "An order may already have been placed for this checkout")
+            if (
+                active_state
+                and active_state.get("status")
+                not in {"placed", "dry_run_complete", "cancelled", "expired", "failed"}
+                and browser_run_is_stale(active_state)
+            ):
+                log = list(active_state.get("log", []))
+                log.append("Browser worker considered lost after 45 minutes")
+                active_state.update(
+                    status="expired",
+                    reason="worker_lost",
+                    updated_at=datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                    log=log[-20:],
+                )
+                run_store.put(active_id, active_state)
 
             idempotency_slot = f"browser-run-idempotency:{checkout_id}:{idempotency_key}" if idempotency_key else None
             if idempotency_slot:

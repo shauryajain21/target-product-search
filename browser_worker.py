@@ -157,7 +157,7 @@ async def _run_browser(
         modal.Secret.from_name("tps-browser-config", required_keys=["TPS_API_URL", "TPS_API_KEY"]),
     ],
     volumes={str(DATA_DIR): PROFILES_VOLUME},
-    timeout=1800,
+    timeout=3600,
     max_containers=1,
 )
 def run_checkout(run_id: str, checkout_id: str, items: list[dict], dry_run: bool) -> None:
