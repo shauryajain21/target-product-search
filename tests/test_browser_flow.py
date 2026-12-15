@@ -24,8 +24,11 @@ const makeRow = (item, saved) => `<li>
 </li>`;
 function renderCart() {
   const state = readState();
+  const unexpectedItem = scenario === "extra-cart"
+    ? '<li><a href="/p/-/A-999">Unexpected item</a><button type="button">Remove</button></li>'
+    : "";
   app.innerHTML = `<h1>Your cart</h1>
-    ${state.cart.length ? `<ul id="cart-items">${state.cart.map(item => makeRow(item, false)).join("")}</ul>` : "<p>Your cart is empty</p>"}
+    ${state.cart.length || unexpectedItem ? `<ul id="cart-items">${state.cart.map(item => makeRow(item, false)).join("")}${unexpectedItem}</ul>` : "<p>Your cart is empty</p>"}
     <h2>Saved for later</h2>
     <ul id="saved-items">${state.saved.map(item => makeRow(item, true)).join("")}</ul>`;
   app.querySelectorAll("[data-save]").forEach(button => button.onclick = () => {
@@ -150,6 +153,7 @@ async def _run_flow(
     final_reason=None,
     auto_place=False,
     challenge=False,
+    scenario=None,
 ):
     from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import async_playwright
@@ -166,7 +170,7 @@ async def _run_flow(
             "__tpsPlaceClick",
             lambda: place_state_at_click.append(state.get("place_clicked")),
         )
-        scenario_value = json.dumps("captcha" if challenge else "normal")
+        scenario_value = json.dumps(scenario or ("captcha" if challenge else "normal"))
         cart_value = json.dumps(json.dumps({"cart": initial_cart or [], "saved": [], "place_count": 0}))
         await context.add_init_script(
             f"""if (sessionStorage.getItem("cart-state") === null) {{
@@ -274,6 +278,16 @@ def test_target_flow_captcha_waits_for_human_then_clears(tmp_path):
     result, _, _, _, _ = asyncio.run(_run_flow(tmp_path, dry_run=True, challenge=True))
     assert result["status"] == "dry_run_complete"
     assert any("Human verification cleared" in line for line in result["log"])
+
+
+def test_target_flow_rejects_unexpected_cart_items_and_restores(tmp_path):
+    result, api, cart, _, _ = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario="extra-cart"))
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "unexpected_cart_items"
+    assert result["cart_restored"] is True
+    assert cart["cart"] == []
+    assert api.final_calls == []
 
 
 @pytest.mark.parametrize(

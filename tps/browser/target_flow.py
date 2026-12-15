@@ -299,13 +299,13 @@ class TargetCheckoutFlow:
             if await self._visible(Selectors.move_to_cart(row)):
                 continue
             href = await self._row_href(row)
-            for tcin in expected:
-                if f"A-{tcin}" not in href:
-                    continue
-                quantity = await self._row_quantity(row)
-                if quantity is None:
-                    await self._unknown_page("cart")
-                found[tcin] += quantity
+            tcin = next((tcin for tcin in expected if f"A-{tcin}" in href), None)
+            if tcin is None:
+                await self._stop("failed", "unexpected_cart_items", "Unexpected items were found in the cart")
+            quantity = await self._row_quantity(row)
+            if quantity is None:
+                await self._unknown_page("cart")
+            found[tcin] += quantity
         if found != expected:
             await self._unknown_page("cart")
 
