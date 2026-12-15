@@ -198,7 +198,8 @@ class TargetCheckoutFlow:
     async def _account_state(self) -> str:
         deadline = self.clock() + 20
         while True:
-            await self._wait_for_captcha("signing_in", detection_timeout=0)
+            remaining = deadline - self.clock()
+            await self._wait_for_captcha("signing_in", detection_timeout=min(0.5, max(0, remaining)))
             if await self._first_visible(Selectors.signed_in_indicators(self.page)) is not None:
                 return "signed_in"
             if await self._current_sign_in_field() is not None:
@@ -206,7 +207,6 @@ class TargetCheckoutFlow:
             remaining = deadline - self.clock()
             if remaining <= 0:
                 return "unknown"
-            await self.sleep(min(0.5, remaining))
 
     async def _wait_for_next_sign_in_field(self, current_field: str, timeout: float = 15) -> str | None:
         fields = (
@@ -217,7 +217,8 @@ class TargetCheckoutFlow:
         )
         deadline = self.clock() + timeout
         while True:
-            await self._wait_for_captcha("signing_in", detection_timeout=0)
+            remaining = deadline - self.clock()
+            await self._wait_for_captcha("signing_in", detection_timeout=min(0.5, max(0, remaining)))
             if await self._first_visible(Selectors.signed_in_indicators(self.page)) is not None:
                 return "signed_in"
             for name, locator in fields:
@@ -226,7 +227,6 @@ class TargetCheckoutFlow:
             remaining = deadline - self.clock()
             if remaining <= 0:
                 return None
-            await self.sleep(min(0.5, remaining))
 
     async def _goto_account(self) -> None:
         await self.page.goto(TARGET_ACCOUNT, wait_until="domcontentloaded")

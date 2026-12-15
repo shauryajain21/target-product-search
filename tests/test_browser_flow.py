@@ -465,7 +465,7 @@ async def _run_flow(
             assert state["status"] == "needs_human"
             assert state["reason"] == "sign_in_code"
         elif scenario in {"captcha-frame", "captcha-frame-late", "captcha-frame-stale"}:
-            for _ in range(100):
+            for _ in range(300):
                 if state.get("status") == "needs_human":
                     break
                 await asyncio.sleep(0.01)
@@ -985,9 +985,7 @@ def test_target_flow_accepts_buy_box_shipping_without_explicit_control(tmp_path)
 
 @pytest.mark.parametrize("scenario", ["remote-shipping-signal", "remote-shipping-signal-deep"])
 def test_target_flow_ignores_shipping_text_outside_buy_box(tmp_path, scenario):
-    result, api, cart, _, place_state_at_click = asyncio.run(
-        _run_flow(tmp_path, dry_run=True, scenario=scenario)
-    )
+    result, api, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario=scenario))
 
     assert result["status"] == "failed"
     assert result["reason"] == "page_changed"
