@@ -25,7 +25,7 @@ cpu_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("pyarrow>=17.0", "tantivy>=0.22", "usearch>=2.16", "numpy>=1.26", "orjson>=3.10")
     .env(MODAL_NAMES)
-    .add_local_python_source("tps")
+    .add_local_python_source("tps", "index")
 )
 gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
