@@ -23,8 +23,8 @@ MODEL_NAME = "BAAI/bge-small-en-v1.5"
 serve_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("fastapi>=0.115", "httpx>=0.27", "tantivy>=0.22", "usearch>=2.16", "numpy>=1.26", "fastembed>=0.4")
-    .add_local_python_source("tps")
     .env(MODAL_NAMES)
+    .add_local_python_source("tps")
 )
 app = modal.App(APP_NAME)
 vol = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)

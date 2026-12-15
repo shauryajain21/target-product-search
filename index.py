@@ -24,14 +24,14 @@ EMBED_DIM = 384
 cpu_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("pyarrow>=17.0", "tantivy>=0.22", "usearch>=2.16", "numpy>=1.26", "orjson>=3.10")
-    .add_local_python_source("tps")
     .env(MODAL_NAMES)
+    .add_local_python_source("tps")
 )
 gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("torch>=2.4", "transformers>=4.45", "pyarrow>=17.0", "numpy>=1.26")
-    .add_local_python_source("tps")
     .env(MODAL_NAMES)
+    .add_local_python_source("tps")
 )
 app = modal.App(APP_NAME)
 vol = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)

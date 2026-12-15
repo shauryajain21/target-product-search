@@ -28,8 +28,8 @@ browser_image = (
     .apt_install("xvfb", "x11vnc", "novnc", "websockify")
     .pip_install("playwright>=1.48", "httpx>=0.27")
     .run_commands("playwright install --with-deps chromium")
-    .add_local_python_source("tps")
     .env(MODAL_NAMES)
+    .add_local_python_source("tps")
 )
 app = modal.App(MODAL_NAMES["TPS_BROWSER_APP"])
 
