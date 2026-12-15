@@ -333,9 +333,9 @@ class TargetCheckoutFlow:
         if not await self._visible(add_button):
             await self._unknown_page("product")
         await add_button.first.click()
-        await self._wait_for_captcha("adding_items")
         self._added_tcins.add(tcin)
         await self._update(added_tcins=sorted(self._added_tcins))
+        await self._wait_for_captcha("adding_items")
 
     async def _row_href(self, row) -> str:
         links = Selectors.row_links(row)

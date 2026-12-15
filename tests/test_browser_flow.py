@@ -68,7 +68,7 @@ function renderCart() {
     renderCart();
   });
 }
-if (path === "/verification") {
+if (path === "/verification" || path === "/captcha-challenge") {
   app.innerHTML = '<h1>Quick verification</h1><p>Press &amp; Hold to continue</p>';
 } else if (path === "/" || path === "") {
   if (scenario === "code-captcha" && !sessionStorage.getItem("code-submitted")) {
@@ -117,6 +117,9 @@ if (path === "/verification") {
       const state = readState();
       state.cart.push({tcin, quantity: Number(app.querySelector('[aria-label="Quantity"]').value)});
       writeState(state);
+      if (scenario === "add-captcha-cancel") {
+        app.innerHTML += '<iframe id="challenge-frame" src="/captcha-challenge"></iframe>';
+      }
     };
   }
 } else if (path === "/cart") {
@@ -252,9 +255,10 @@ async def _run_flow(
         commands = []
         sent_place = False
         sent_code = False
+        sent_cancel = False
 
         def command_reader():
-            nonlocal sent_place, sent_code
+            nonlocal sent_place, sent_code, sent_cancel
             result = list(commands)
             commands.clear()
             if (
@@ -266,6 +270,9 @@ async def _run_flow(
             ):
                 sent_code = True
                 result.append({"type": "code", "code": "123456"})
+            if scenario == "add-captcha-cancel" and state.get("status") == "needs_human" and not sent_cancel:
+                sent_cancel = True
+                result.append({"type": "cancel"})
             if auto_place and state["status"] == "awaiting_approval" and not sent_place:
                 sent_place = True
                 expected_total = 10.81 if scenario == "approved-total-drift" else 10.8
@@ -529,6 +536,18 @@ def test_target_flow_detects_late_quick_verification_in_frame(tmp_path):
     assert any("Human verification required" in line for line in result["log"])
     assert any(write["status"] == "needs_human" and write["reason"] == "captcha" for write in writes)
     assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_cancellation_after_add_wait_restores_new_item(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, scenario="add-captcha-cancel"))
+
+    assert result["status"] == "cancelled"
+    assert result["reason"] == "cancelled"
+    assert result["added_tcins"] == ["1"]
+    assert result["cart_restored"] is True
+    assert cart["cart"] == []
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
