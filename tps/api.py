@@ -129,7 +129,7 @@ def create_app(
 
     def browser_run_is_stale(state: dict[str, Any]) -> bool:
         try:
-            updated_at = datetime.fromisoformat(str(state.get("updated_at")).replace("Z", "+00:00"))
+            updated_at = datetime.fromisoformat(str(state.get("updated_at")))
         except ValueError:
             return False
         if updated_at.tzinfo is None:
@@ -339,8 +339,7 @@ def create_app(
                 raise HTTPException(409, "An order may already have been placed for this checkout")
             if (
                 active_state
-                and active_state.get("status")
-                not in {"placed", "dry_run_complete", "cancelled", "expired", "failed"}
+                and active_state.get("status") not in {"placed", "dry_run_complete", "cancelled", "expired", "failed"}
                 and browser_run_is_stale(active_state)
             ):
                 log = list(active_state.get("log", []))
