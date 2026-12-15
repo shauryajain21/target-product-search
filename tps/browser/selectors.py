@@ -24,11 +24,21 @@ class TargetSelectors:
 
     @staticmethod
     def email_field(page):
-        return page.get_by_label(re.compile(r"email", re.IGNORECASE))
+        return page.get_by_label(re.compile(r"email|phone|mobile", re.IGNORECASE))
 
     @staticmethod
     def password_field(page):
         return page.get_by_label(re.compile(r"password", re.IGNORECASE))
+
+    @staticmethod
+    def password_choice(page):
+        return page.get_by_role(
+            "button",
+            name=re.compile(
+                r"enter (?:your )?password|use (?:a )?password|sign in with password",
+                re.IGNORECASE,
+            ),
+        )
 
     @staticmethod
     def verification_field(page):

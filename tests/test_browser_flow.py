@@ -68,7 +68,73 @@ function renderCart() {
     renderCart();
   });
 }
-if (path === "/verification" || path === "/captcha-challenge") {
+if (path === "/account") {
+  if (scenario === "code-captcha" && !sessionStorage.getItem("code-submitted")) {
+    app.innerHTML = '<h1>Sign in</h1><button id="sign-in">Sign in</button>';
+    document.getElementById("sign-in").onclick = () => {
+      app.innerHTML = '<h1>Verification</h1><label>Verification code <input aria-label="Verification code"></label><button id="continue">Continue</button>';
+      setTimeout(() => {
+        if (!sessionStorage.getItem("captcha-cleared")) {
+          app.insertAdjacentHTML("beforeend", '<p id="challenge">Verify you are human</p>');
+        }
+      }, 100);
+      document.getElementById("continue").onclick = () => {
+        sessionStorage.setItem("code-submitted", "1");
+        sessionStorage.setItem("account-signed-in", "1");
+        app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
+      };
+    };
+  } else if (
+    ["account-direct-password", "account-password-choice", "account-login-rejected"].includes(scenario)
+  ) {
+    if (sessionStorage.getItem("account-signed-in")) {
+      app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
+    } else if (scenario === "account-login-rejected" && sessionStorage.getItem("account-password-submitted")) {
+      app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label>';
+    } else if (!sessionStorage.getItem("account-email-submitted")) {
+      app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label><button id="continue">Continue</button>';
+      document.getElementById("continue").onclick = () => {
+        sessionStorage.setItem("account-email-submitted", "1");
+        if (scenario === "account-password-choice") {
+          app.innerHTML = '<h1>Sign in</h1><button id="password-choice">Enter your password</button>';
+          document.getElementById("password-choice").onclick = () => {
+            sessionStorage.setItem("account-password-choice", "1");
+            showPassword();
+          };
+        } else {
+          showPassword();
+        }
+      };
+      const showPassword = () => {
+        app.innerHTML = '<h1>Sign in</h1><label>Password <input type="password" aria-label="Password"></label><button id="submit">Sign in</button>';
+        document.getElementById("submit").onclick = () => {
+          if (scenario === "account-login-rejected") {
+            sessionStorage.setItem("account-password-submitted", "1");
+            app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label>';
+          } else {
+            sessionStorage.setItem("account-signed-in", "1");
+            app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
+          }
+        };
+      };
+    } else if (scenario === "account-password-choice" && !sessionStorage.getItem("account-password-choice")) {
+      app.innerHTML = '<h1>Sign in</h1><button id="password-choice">Enter your password</button>';
+    } else {
+      app.innerHTML = '<h1>Sign in</h1><label>Password <input type="password" aria-label="Password"></label><button id="submit">Sign in</button>';
+      document.getElementById("submit").onclick = () => {
+        if (scenario === "account-login-rejected") {
+          sessionStorage.setItem("account-password-submitted", "1");
+          app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label>';
+        } else {
+          sessionStorage.setItem("account-signed-in", "1");
+          app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
+        }
+      };
+    }
+  } else {
+    app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
+  }
+} else if (path === "/verification" || path === "/captcha-challenge") {
   app.innerHTML = '<h1>Quick verification</h1><p>Press &amp; Hold to continue</p>';
 } else if (path === "/" || path === "") {
   if (scenario === "code-captcha" && !sessionStorage.getItem("code-submitted")) {
@@ -431,6 +497,50 @@ def test_target_flow_dry_run_restores_cart_without_placing(tmp_path):
     assert cart["cart"] == existing
     assert api.final_calls
     assert api.complete_calls == []
+
+
+@pytest.mark.parametrize("scenario", ["account-direct-password", "account-password-choice"])
+def test_target_flow_signs_in_through_account_page(tmp_path, scenario):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario=scenario)
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert "Target sign-in step complete" in result["log"]
+    assert "buyer@example.com" not in str(result["log"])
+    assert "not-logged-to-output" not in str(result["log"])
+    assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_target_flow_skips_login_for_signed_in_account_page(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-already-signed-in")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert "Target sign-in step complete" in result["log"]
+    assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_target_flow_fails_when_account_stays_signed_out(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-login-rejected")
+    )
+
+    screenshot_path = tmp_path / "run-screenshots" / "run-test-sign_in.png"
+    assert result["status"] == "failed"
+    assert result["reason"] == "sign_in_failed"
+    assert result["screenshot_path"] == str(screenshot_path)
+    assert screenshot_path.is_file()
+    assert "buyer@example.com" not in str(result["log"])
+    assert "not-logged-to-output" not in str(result["log"])
+    assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
 
 
 def test_target_flow_logs_timeout_details_and_saves_error_screenshot(tmp_path):

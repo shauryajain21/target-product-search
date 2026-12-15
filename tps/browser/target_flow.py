@@ -15,6 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 from .selectors import TargetSelectors as Selectors
 
 TARGET_HOME = "https://www.target.com"
+TARGET_ACCOUNT = f"{TARGET_HOME}/account"
 TARGET_CART = f"{TARGET_HOME}/cart"
 TARGET_CHECKOUT = f"{TARGET_HOME}/checkout"
 CAPTCHA_TEXT = re.compile(
@@ -182,32 +183,67 @@ class TargetCheckoutFlow:
                 return locator.first
         return None
 
+    async def _login_form_visible(self) -> bool:
+        if await self._first_visible(Selectors.sign_in_controls(self.page)) is not None:
+            return True
+        return (
+            await self._visible(Selectors.email_field(self.page))
+            or await self._visible(Selectors.password_field(self.page))
+            or await self._visible(Selectors.password_choice(self.page))
+            or await self._visible(Selectors.verification_field(self.page))
+        )
+
+    async def _fail_sign_in(self) -> None:
+        screenshot_path = await self._save_screenshot("sign_in")
+        if screenshot_path:
+            await self._update(screenshot_path=screenshot_path)
+        await self._stop("failed", "sign_in_failed", "Target sign-in could not be confirmed")
+
     async def _sign_in(self) -> None:
         await self._log("Opening Target", status="signing_in", reason=None)
-        await self.page.goto(TARGET_HOME, wait_until="domcontentloaded")
+        await self.page.goto(TARGET_ACCOUNT, wait_until="domcontentloaded")
         await self._wait_for_captcha("signing_in")
-        sign_in = await self._first_visible(Selectors.sign_in_controls(self.page))
-        if sign_in is None:
+
+        if not await self._login_form_visible():
+            await self._log("Target sign-in step complete", status="starting", reason=None)
             return
-        if not self.email or not self.password:
-            await self._stop("failed", "sign_in_unavailable", "Target sign-in credentials are unavailable")
-        await sign_in.click()
-        await self._wait_for_captcha("signing_in")
+
+        sign_in = await self._first_visible(Selectors.sign_in_controls(self.page))
+        if sign_in is not None and not any(
+            [
+                await self._visible(Selectors.email_field(self.page)),
+                await self._visible(Selectors.password_field(self.page)),
+                await self._visible(Selectors.password_choice(self.page)),
+                await self._visible(Selectors.verification_field(self.page)),
+            ]
+        ):
+            await sign_in.click()
+            await self._wait_for_captcha("signing_in")
 
         email_field = Selectors.email_field(self.page)
         if await self._visible(email_field):
+            if not self.email or not self.password:
+                await self._fail_sign_in()
             await email_field.first.fill(self.email)
             submit = Selectors.sign_in_submit(self.page)
-            if await self._visible(submit):
-                await submit.first.click()
+            if not await self._visible(submit):
+                await self._fail_sign_in()
+            await submit.first.click()
             await self._wait_for_captcha("signing_in")
 
         password_field = Selectors.password_field(self.page)
+        password_choice = Selectors.password_choice(self.page)
+        if not await self._visible(password_field) and await self._visible(password_choice):
+            await password_choice.first.click()
+            await self._wait_for_captcha("signing_in")
+            password_field = Selectors.password_field(self.page)
         if await self._visible(password_field):
+            if not self.password:
+                await self._fail_sign_in()
             await password_field.first.fill(self.password)
             submit = Selectors.sign_in_submit(self.page)
             if not await self._visible(submit):
-                await self._unknown_page("sign_in")
+                await self._fail_sign_in()
             await submit.first.click()
             await self._wait_for_captcha("signing_in")
 
@@ -229,6 +265,11 @@ class TargetCheckoutFlow:
             if await self._visible(submit):
                 await submit.first.click()
             await self._wait_for_captcha("signing_in")
+
+        await self.page.goto(TARGET_ACCOUNT, wait_until="domcontentloaded")
+        await self._wait_for_captcha("signing_in")
+        if await self._login_form_visible():
+            await self._fail_sign_in()
         await self._log("Target sign-in step complete", status="starting", reason=None)
 
     async def _save_screenshot(self, suffix: str) -> str | None:
