@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -30,6 +31,9 @@ class BrowserCodeRequest(BaseModel):
 
 class BrowserPlaceRequest(BaseModel):
     expected_total: float
+
+
+_BROWSER_RUN_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 def _as_of(search) -> str:
@@ -119,8 +123,15 @@ def create_app(
         if browser_runner is None or run_store is None:
             raise HTTPException(501, "Browser runs are not configured")
 
+    def validate_browser_run_id(run_id: str):
+        if not _BROWSER_RUN_ID.fullmatch(run_id):
+            raise HTTPException(404, "Browser run not found")
+
     def browser_run_response(state: dict[str, Any]) -> dict[str, Any]:
-        return {**state, "as_of": _as_of(search)}
+        response = {**state, "as_of": _as_of(search)}
+        if response.get("status") != "needs_human":
+            response["live_view_url"] = None
+        return response
 
     @api.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
@@ -371,6 +382,7 @@ def create_app(
 
     @api.get("/v1/browser-runs/{run_id}")
     def get_browser_run(run_id: str, _: str | None = Depends(agent_auth)):
+        validate_browser_run_id(run_id)
         browser_runs_required()
         state = run_store.get(run_id)
         if state is None:
@@ -383,6 +395,7 @@ def create_app(
         payload: BrowserCodeRequest,
         _: str | None = Depends(agent_auth),
     ):
+        validate_browser_run_id(run_id)
         browser_runs_required()
         state = run_store.get(run_id)
         if state is None:
@@ -401,6 +414,7 @@ def create_app(
         payload: BrowserPlaceRequest,
         _: str | None = Depends(admin_auth),
     ):
+        validate_browser_run_id(run_id)
         browser_runs_required()
         state = run_store.get(run_id)
         if state is None:
@@ -427,6 +441,7 @@ def create_app(
 
     @api.post("/v1/browser-runs/{run_id}/cancel")
     def cancel_browser_run(run_id: str, _: str | None = Depends(agent_auth)):
+        validate_browser_run_id(run_id)
         browser_runs_required()
         state = run_store.get(run_id)
         if state is None:

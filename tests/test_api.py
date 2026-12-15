@@ -225,8 +225,40 @@ def test_browser_run_start_idempotency_active_guard_and_get(tmp_path):
     fetched = client.get(f"/v1/browser-runs/{run_id}", headers=headers)
     assert fetched.status_code == 200
     assert fetched.json()["status"] == "starting"
+    assert fetched.json()["live_view_url"] is None
     assert fetched.json()["as_of"] == AS_OF
     assert client.get(f"/v1/browser-runs/{run_id}").status_code == 401
+    malformed_run_id = f"{run_id}:cmd"
+    assert client.get(f"/v1/browser-runs/{malformed_run_id}", headers=headers).status_code == 404
+    assert (
+        client.post(
+            f"/v1/browser-runs/{malformed_run_id}/code",
+            headers=headers,
+            json={"code": "123456"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/v1/browser-runs/{malformed_run_id}/place",
+            headers={"Authorization": "Bearer admin-key"},
+            json={"expected_total": 1},
+        ).status_code
+        == 404
+    )
+    assert client.post(f"/v1/browser-runs/{malformed_run_id}/cancel", headers=headers).status_code == 404
+
+    state["status"] = "needs_human"
+    state["reason"] = "captcha"
+    state["live_view_url"] = "https://live-view.example"
+    run_store.put(run_id, state)
+    needs_human = client.get(f"/v1/browser-runs/{run_id}", headers=headers)
+    assert needs_human.json()["live_view_url"] == "https://live-view.example"
+    state["status"] = "starting"
+    run_store.put(run_id, state)
+    hidden_live_view = client.get(f"/v1/browser-runs/{run_id}", headers=headers)
+    assert hidden_live_view.json()["live_view_url"] is None
+    assert run_store.get(run_id)["live_view_url"] == "https://live-view.example"
 
 
 def test_browser_run_code_place_and_cancel_guards(tmp_path):
