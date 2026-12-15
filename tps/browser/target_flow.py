@@ -184,8 +184,6 @@ class TargetCheckoutFlow:
         return None
 
     async def _login_form_visible(self) -> bool:
-        if await self._first_visible(Selectors.sign_in_controls(self.page)) is not None:
-            return True
         return (
             await self._visible(Selectors.email_field(self.page))
             or await self._visible(Selectors.password_field(self.page))

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from tps.browser.selectors import TargetSelectors as Selectors
 from tps.browser.target_flow import TargetCheckoutFlow, _FlowStop
 
 pytest.importorskip("playwright.async_api")
@@ -131,6 +132,8 @@ if (path === "/account") {
         }
       };
     }
+  } else if (scenario === "account-signin-security") {
+    app.innerHTML = '<h1>Account</h1><a href="#">Sign in &amp; security</a>';
   } else {
     app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
   }
@@ -550,6 +553,28 @@ def test_target_flow_skips_login_for_signed_in_account_page(tmp_path):
     assert result["cart_restored"] is True
     assert cart["place_count"] == 0
     assert place_state_at_click == []
+
+
+def test_target_flow_ignores_sign_in_and_security_link(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-signin-security")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert "Target sign-in step complete" in result["log"]
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_sign_in_controls_match_only_the_exact_name():
+    class PageProbe:
+        def get_by_role(self, role, *, name):
+            return role, name
+
+    controls = Selectors.sign_in_controls(PageProbe())
+    assert controls[0][1].fullmatch("Sign in")
+    assert not controls[0][1].fullmatch("Sign in & security")
+    assert not controls[1][1].fullmatch("Sign in & security")
 
 
 def test_target_flow_fails_when_account_stays_signed_out(tmp_path):

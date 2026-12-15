@@ -16,7 +16,7 @@ class TargetSelectors:
 
     @staticmethod
     def sign_in_controls(page):
-        pattern = re.compile(r"sign in", re.IGNORECASE)
+        pattern = re.compile(r"^sign in$", re.IGNORECASE)
         return [
             page.get_by_role("button", name=pattern),
             page.get_by_role("link", name=pattern),
