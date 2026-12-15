@@ -46,7 +46,7 @@ def _plain_query_terms(query: str) -> str:
 _TITLE_QUERY_STOPWORDS = frozenset({"buy", "get", "find", "me", "a", "the", "for", "game"})
 
 
-def _title_rank(doc: dict[str, Any], query_tokens: list[str]) -> tuple[float, int, float]:
+def _title_rank(doc: dict[str, Any], query_tokens: list[str]) -> tuple[float, int]:
     title_tokens = _plain_query_terms(str(doc.get("title") or "")).split()
     title_token_set = set(title_tokens)
     coverage = sum(token in title_token_set for token in query_tokens) / len(query_tokens)
@@ -57,7 +57,7 @@ def _title_rank(doc: dict[str, Any], query_tokens: list[str]) -> tuple[float, in
             for index in range(len(title_tokens) - len(query_tokens) + 1)
         )
     )
-    return coverage_bucket, phrase_bonus, float(doc.get("score") or 0.0)
+    return coverage_bucket, phrase_bonus
 
 
 def _rerank_text(doc: dict[str, Any]) -> str:
@@ -305,15 +305,17 @@ class ProductSearch:
                 doc["score"] = round(score, 5)
                 candidates.append(doc)
 
-        if title_query_tokens:
-            candidates.sort(key=lambda doc: _title_rank(doc, title_query_tokens), reverse=True)
+        reranked = False
         if rerank and candidates:
             ranker = self._load_reranker()
             if ranker:
                 scores = ranker(query_text, [_rerank_text(doc) for doc in candidates])
                 candidates = [doc for _, doc in sorted(zip(scores, candidates, strict=True), key=lambda item: -item[0])]
+                reranked = True
         if brand_boost:
             candidates.sort(key=lambda doc: doc["brand"].casefold() != brand_boost.casefold())
+        if title_query_tokens and not reranked:
+            candidates.sort(key=lambda doc: _title_rank(doc, title_query_tokens), reverse=True)
         if effective_sort == "price_asc":
             candidates.sort(
                 key=lambda doc: (
