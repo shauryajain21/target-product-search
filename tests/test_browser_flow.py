@@ -393,9 +393,7 @@ def test_requested_item_left_in_cart_is_not_removed_during_restore(tmp_path):
 
 def test_requested_item_in_saved_for_later_does_not_block_run(tmp_path):
     saved = [{"tcin": "1", "quantity": 1}]
-    result, api, cart, _, place_state_at_click = asyncio.run(
-        _run_flow(tmp_path, dry_run=True, initial_saved=saved)
-    )
+    result, api, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, dry_run=True, initial_saved=saved))
 
     assert result["status"] == "dry_run_complete"
     assert result["reason"] is None
