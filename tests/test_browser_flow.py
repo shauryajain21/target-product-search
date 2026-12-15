@@ -61,7 +61,23 @@ function renderCart() {
   });
 }
 if (path === "/" || path === "") {
-  app.innerHTML = `<h1>Target</h1><a href="/cart">Cart</a>`;
+  if (scenario === "code-captcha" && !sessionStorage.getItem("code-submitted")) {
+    app.innerHTML = '<h1>Sign in</h1><button id="sign-in">Sign in</button>';
+    document.getElementById("sign-in").onclick = () => {
+      app.innerHTML = '<h1>Verification</h1><label>Verification code <input aria-label="Verification code"></label><button id="continue">Continue</button>';
+      setTimeout(() => {
+        if (!sessionStorage.getItem("captcha-cleared")) {
+          app.insertAdjacentHTML("beforeend", '<p id="challenge">Verify you are human</p>');
+        }
+      }, 100);
+      document.getElementById("continue").onclick = () => {
+        sessionStorage.setItem("code-submitted", "1");
+        app.innerHTML = '<h1>Target</h1><a href="/cart">Cart</a>';
+      };
+    };
+  } else {
+    app.innerHTML = `<h1>Target</h1><a href="/cart">Cart</a>`;
+  }
   if (scenario === "captcha" && !sessionStorage.getItem("captcha-cleared")) {
     app.innerHTML += '<div id="challenge">Verify you are human</div>';
   }
@@ -178,6 +194,7 @@ async def _run_flow(
             "__tpsPlaceClick",
             lambda: place_state_at_click.append(state.get("place_clicked")),
         )
+        human_action = {"captcha_cleared": False}
         scenario_value = json.dumps(scenario or ("captcha" if challenge else "normal"))
         cart_value = json.dumps(json.dumps({"cart": initial_cart or [], "saved": [], "place_count": 0}))
         await context.add_init_script(
@@ -203,11 +220,21 @@ async def _run_flow(
 
         commands = []
         sent_place = False
+        sent_code = False
 
         def command_reader():
-            nonlocal sent_place
+            nonlocal sent_place, sent_code
             result = list(commands)
             commands.clear()
+            if (
+                scenario == "code-captcha"
+                and human_action["captcha_cleared"]
+                and state.get("status") == "needs_human"
+                and state.get("reason") == "sign_in_code"
+                and not sent_code
+            ):
+                sent_code = True
+                result.append({"type": "code", "code": "123456"})
             if auto_place and state["status"] == "awaiting_approval" and not sent_place:
                 sent_place = True
                 result.extend(
@@ -230,8 +257,8 @@ async def _run_flow(
             "not-logged-to-output",
             tmp_path,
             poll_interval=0.01,
-            captcha_timeout=1,
-            code_timeout=0.05,
+            captcha_timeout=5 if scenario == "code-captcha" else 1,
+            code_timeout=2 if scenario == "code-captcha" else 0.05,
             approval_timeout=0.1,
         )
         task = asyncio.create_task(flow.run())
@@ -248,6 +275,26 @@ async def _run_flow(
                   document.getElementById("challenge")?.remove();
                 }"""
             )
+        elif scenario == "code-captcha":
+            for _ in range(300):
+                if state.get("status") == "needs_human" and state.get("reason") == "captcha":
+                    break
+                await asyncio.sleep(0.01)
+            assert state["status"] == "needs_human"
+            assert state["reason"] == "captcha"
+            await page.evaluate(
+                """() => {
+                  sessionStorage.setItem("captcha-cleared", "1");
+                  document.getElementById("challenge")?.remove();
+                }"""
+            )
+            human_action["captcha_cleared"] = True
+            for _ in range(100):
+                if state.get("status") == "needs_human" and state.get("reason") == "sign_in_code":
+                    break
+                await asyncio.sleep(0.01)
+            assert state["status"] == "needs_human"
+            assert state["reason"] == "sign_in_code"
         result = await task
         cart_state = await page.evaluate('() => JSON.parse(sessionStorage.getItem("cart-state"))')
         await context.close()
@@ -302,6 +349,19 @@ def test_target_flow_captcha_waits_for_human_then_clears(tmp_path):
     result, _, _, _, _ = asyncio.run(_run_flow(tmp_path, dry_run=True, challenge=True))
     assert result["status"] == "dry_run_complete"
     assert any("Human verification cleared" in line for line in result["log"])
+
+
+def test_target_flow_captcha_during_sign_in_code_restores_code_state(tmp_path):
+    result, _, _, writes, _ = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario="code-captcha"))
+
+    assert result["status"] == "dry_run_complete"
+    assert result["reason"] is None
+    assert any(
+        write["status"] == "needs_human"
+        and write["reason"] == "sign_in_code"
+        and any("Human verification cleared" in line for line in write["log"])
+        for write in writes
+    )
 
 
 def test_target_flow_rejects_unexpected_cart_items_and_restores(tmp_path):

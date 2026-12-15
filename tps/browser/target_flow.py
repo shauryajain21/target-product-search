@@ -117,6 +117,8 @@ class TargetCheckoutFlow:
     async def _wait_for_captcha(self, resume_status: str) -> None:
         if not await self._captcha_present():
             return
+        resume_status = self.state.get("status", resume_status)
+        resume_reason = self.state.get("reason")
         await self._log(
             "Human verification required; waiting for the challenge to clear",
             status="needs_human",
@@ -128,7 +130,11 @@ class TargetCheckoutFlow:
                 if command.get("type") == "cancel":
                     await self._stop("cancelled", "cancelled", "Cancellation requested")
             if not await self._captcha_present():
-                await self._log("Human verification cleared", status=resume_status, reason=None)
+                await self._log(
+                    "Human verification cleared",
+                    status=resume_status,
+                    reason=resume_reason,
+                )
                 return
             await self.sleep(min(self.poll_interval, max(0, deadline - self.clock())))
         await self._stop("failed", "timeout", "Human verification timed out")
