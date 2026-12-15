@@ -136,10 +136,12 @@ class FakeApi:
     async def record_final_total(self, checkout_id, total, idempotency_key):
         self.final_calls.append((checkout_id, total, idempotency_key))
         if self.change_total:
+            changed_total = 11.25 if self.change_total is True else self.change_total
             await self.page.evaluate(
-                """() => {
-                  document.querySelector("#order-total").textContent = "Order total $11.25";
-                }"""
+                """total => {
+                  document.querySelector("#order-total").textContent = `Order total $${total.toFixed(2)}`;
+                }""",
+                changed_total,
             )
         return {"status": self.final_status, "reason": self.final_reason}
 
@@ -237,15 +239,17 @@ async def _run_flow(
                 result.append({"type": "code", "code": "123456"})
             if auto_place and state["status"] == "awaiting_approval" and not sent_place:
                 sent_place = True
+                expected_total = 10.81 if scenario == "approved-total-drift" else 10.8
                 result.extend(
                     [
-                        {"type": "place", "expected_total": 10.8},
-                        {"type": "place", "expected_total": 10.8},
+                        {"type": "place", "expected_total": expected_total},
+                        {"type": "place", "expected_total": expected_total},
                     ]
                 )
             return result
 
-        api = FakeApi(final_status, final_reason, change_total=scenario == "total-changes", page=page)
+        change_total = 10.82 if scenario == "approved-total-drift" else scenario == "total-changes"
+        api = FakeApi(final_status, final_reason, change_total=change_total, page=page)
         flow = TargetCheckoutFlow(
             page,
             state_writer,
@@ -329,6 +333,22 @@ def test_target_flow_rechecks_total_before_placing(tmp_path):
     assert place_state_at_click == []
     assert "$10.80" in "\n".join(result["log"])
     assert "$11.25" in "\n".join(result["log"])
+    assert api.complete_calls == []
+
+
+def test_target_flow_compares_drift_with_checked_final_total(tmp_path):
+    result, api, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, auto_place=True, scenario="approved-total-drift")
+    )
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "total_changed"
+    assert result["place_clicked"] is False
+    assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+    assert "$10.80" in "\n".join(result["log"])
+    assert "$10.82" in "\n".join(result["log"])
     assert api.complete_calls == []
 
 

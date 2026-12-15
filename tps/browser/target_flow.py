@@ -395,25 +395,25 @@ class TargetCheckoutFlow:
         except Exception:  # noqa: BLE001
             await self._update(cart_restored=False)
 
-    async def _place(self, expected_total: float) -> None:
+    async def _place(self) -> None:
         if self.state.get("dry_run"):
             await self._stop("dry_run_complete", None, "Dry run complete; order was not placed")
         if self.state.get("place_clicked"):
             await self._stop("failed", "place_already_clicked", "Refusing a second Place your order click")
-        previous_total = self.state.get("totals", {}).get("total")
+        checked_total = self.state.get("totals", {}).get("total")
         latest_totals = await self._read_totals()
         latest_total = latest_totals.get("total")
         await self._update(totals=latest_totals)
         try:
-            approved = Decimal(str(expected_total))
+            checked = Decimal(str(checked_total))
             current = Decimal(str(latest_total))
             total_changed = (
-                not approved.is_finite() or not current.is_finite() or abs(current - approved) > Decimal("0.01")
+                not checked.is_finite() or not current.is_finite() or abs(current - checked) > Decimal("0.01")
             )
         except (TypeError, ValueError, InvalidOperation):
             total_changed = True
         if total_changed:
-            previous_label = f"${previous_total:.2f}" if isinstance(previous_total, (int, float)) else "unavailable"
+            previous_label = f"${checked_total:.2f}" if isinstance(checked_total, (int, float)) else "unavailable"
             latest_label = f"${latest_total:.2f}" if isinstance(latest_total, (int, float)) else "unavailable"
             await self._log(f"Checkout total changed from {previous_label} to {latest_label}; no order placed")
             await self._restore_cart()
@@ -488,7 +488,7 @@ class TargetCheckoutFlow:
         if command is None:
             await self._restore_cart()
             await self._stop("expired", "timeout", "Approval window expired; no order was placed")
-        await self._place(command["expected_total"])
+        await self._place()
 
     async def run(self) -> dict[str, Any]:
         try:
