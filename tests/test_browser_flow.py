@@ -161,6 +161,25 @@ if (path === "/account") {
     }
   } else if (scenario === "account-signin-security") {
     app.innerHTML = '<h1>Account</h1><a href="#">Sign in &amp; security</a>';
+  } else if (scenario === "account-sign-in-button") {
+    if (sessionStorage.getItem("account-signed-in")) {
+      app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
+    } else {
+      app.innerHTML = '<h1>Welcome</h1><button id="open-sign-in">Sign in</button>';
+      document.getElementById("open-sign-in").onclick = () => {
+        const state = readState();
+        state.sign_in_clicks = (state.sign_in_clicks || 0) + 1;
+        writeState(state);
+        app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label><button id="continue">Continue</button>';
+        document.getElementById("continue").onclick = () => {
+          app.innerHTML = '<h1>Sign in</h1><label>Password <input type="password" aria-label="Password"></label><button id="submit">Sign in</button>';
+          document.getElementById("submit").onclick = () => {
+            sessionStorage.setItem("account-signed-in", "1");
+            app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
+          };
+        };
+      };
+    }
   } else if (scenario === "account-slow-signed-in") {
     app.innerHTML = "<div>Loading account</div>";
     setTimeout(() => {
@@ -623,6 +642,18 @@ def test_target_flow_skips_login_for_signed_in_account_page(tmp_path):
     assert result["status"] == "dry_run_complete"
     assert "Target sign-in step complete" in result["log"]
     assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_target_flow_opens_exact_sign_in_control_when_no_fields_are_visible(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-sign-in-button")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert "Target sign-in step complete" in result["log"]
+    assert cart["sign_in_clicks"] == 1
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 

@@ -203,6 +203,7 @@ class TargetCheckoutFlow:
 
     async def _account_state(self) -> str:
         deadline = self.clock() + 20
+        sign_in_control_clicked = False
         while True:
             await self._dismiss_notices()
             remaining = deadline - self.clock()
@@ -211,6 +212,11 @@ class TargetCheckoutFlow:
                 return "signed_in"
             if await self._current_sign_in_field() is not None:
                 return "signed_out"
+            if not sign_in_control_clicked:
+                sign_in_control = await self._first_visible(Selectors.sign_in_controls(self.page))
+                if sign_in_control is not None:
+                    await sign_in_control.click()
+                    sign_in_control_clicked = True
             remaining = deadline - self.clock()
             if remaining <= 0:
                 return "unknown"
