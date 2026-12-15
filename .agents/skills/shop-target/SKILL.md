@@ -40,6 +40,16 @@ There is no stock data yet.
 
 ## 2. Search
 
+If `TPS_SEARCH_URL` is set, use the public search index without an API key:
+
+```bash
+curl -s -G "$TPS_SEARCH_URL/search" \
+  --data-urlencode "q=kpop cd under \$20" --data-urlencode "k=10"
+curl -s "$TPS_SEARCH_URL/product/<tcin>"
+```
+
+Otherwise, use the authenticated shopper API:
+
 ```bash
 curl -s -G "$TPS_API_URL/v1/search" -H "Authorization: Bearer $TPS_API_KEY" \
   --data-urlencode "q=kpop cd under \$20" --data-urlencode k=10
@@ -48,7 +58,9 @@ curl -s -G "$TPS_API_URL/v1/search" -H "Authorization: Bearer $TPS_API_KEY" \
 Phrases like "under $20", "4+ stars", "on sale" and "cheapest" become filters
 automatically; check `parsed` in the response. Explicit params override them:
 `min_price`, `max_price`, `min_rating`, `brand` (hard filter), `on_sale`, `sort`
-(`price_asc` or `rating_desc`). Product details: `GET /v1/products/{tcin}`.
+(`price_asc` or `rating_desc`). Without `TPS_SEARCH_URL`, product details are available
+at `GET $TPS_API_URL/v1/products/{tcin}`. Use `$TPS_API_URL` with `$TPS_API_KEY` for all
+checkout and browser-run requests regardless of the search URL.
 
 Reply with your top 1-3 picks: title, price (and the regular price if it's on sale),
 rating with review count, seller, and the product URL. Say why each fits the request.
