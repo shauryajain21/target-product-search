@@ -449,6 +449,74 @@ def test_stale_browser_run_expires_and_allows_a_new_run(tmp_path):
     assert run_store.get(f"browser-active:{checkout_id}") == response.json()["run_id"]
 
 
+def test_get_browser_run_expires_stale_worker(tmp_path):
+    runner = MemoryBrowserRunner()
+    run_store = MemoryRunStore()
+    headers = {"Authorization": "Bearer agent-key"}
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            CheckoutStore(tmp_path / "state.db"),
+            {"API_KEYS": "agent-key"},
+            browser_runner=runner,
+            run_store=run_store,
+        )
+    )
+    checkout_id = _create_handoff(client, headers)
+    run_id = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": True},
+    ).json()["run_id"]
+    state = run_store.get(run_id)
+    state["updated_at"] = "2020-01-01T00:00:00Z"
+    run_store.put(run_id, state)
+
+    response = client.get(f"/v1/browser-runs/{run_id}", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "expired"
+    assert response.json()["reason"] == "worker_lost"
+    assert run_store.get(run_id)["status"] == "expired"
+
+
+def test_idempotent_browser_run_replay_expires_stale_worker(tmp_path):
+    runner = MemoryBrowserRunner()
+    run_store = MemoryRunStore()
+    headers = {"Authorization": "Bearer agent-key", "Idempotency-Key": "same-run"}
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            CheckoutStore(tmp_path / "state.db"),
+            {"API_KEYS": "agent-key"},
+            browser_runner=runner,
+            run_store=run_store,
+        )
+    )
+    checkout_id = _create_handoff(client, {"Authorization": "Bearer agent-key"})
+    run_id = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": True},
+    ).json()["run_id"]
+    state = run_store.get(run_id)
+    state["updated_at"] = "2020-01-01T00:00:00Z"
+    run_store.put(run_id, state)
+    run_store.put(f"browser-active:{checkout_id}", "f" * 32)
+
+    response = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": False},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["run_id"] == run_id
+    assert response.json()["status"] == "expired"
+    assert response.json()["reason"] == "worker_lost"
+    assert run_store.get(run_id)["status"] == "expired"
+
+
 def test_browser_run_routes_return_501_without_dependencies(tmp_path):
     headers = {"Authorization": "Bearer agent-key"}
     client = TestClient(create_app(FakeSearch(), CheckoutStore(tmp_path / "state.db"), {"API_KEYS": "agent-key"}))

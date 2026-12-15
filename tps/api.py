@@ -16,7 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .browser.runs import BrowserRunner, RunStore
+from .browser.runs import TERMINAL_RUN_STATUSES, BrowserRunner, RunStore
 from .checkout import CheckoutError, CheckoutService, CheckoutStore, HandoffProvider, ProviderRouter, RyeProvider
 from .search import LEGACY_FIELDS
 
@@ -135,6 +135,25 @@ def create_app(
         if updated_at.tzinfo is None:
             updated_at = updated_at.replace(tzinfo=UTC)
         return datetime.now(UTC) - updated_at > timedelta(minutes=45)
+
+    def expire_if_lost(run_id: str, state: dict[str, Any] | None) -> dict[str, Any] | None:
+        if (
+            state is None
+            or state.get("status") in TERMINAL_RUN_STATUSES
+            or state.get("place_clicked")
+            or not browser_run_is_stale(state)
+        ):
+            return state
+        log = list(state.get("log", []))
+        log.append("Browser worker considered lost after 45 minutes")
+        state.update(
+            status="expired",
+            reason="worker_lost",
+            updated_at=datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            log=log[-20:],
+        )
+        run_store.put(run_id, state)
+        return state
 
     def browser_run_response(state: dict[str, Any]) -> dict[str, Any]:
         response = {**state, "as_of": _as_of(search)}
@@ -335,6 +354,7 @@ def create_app(
             active_slot = f"browser-active:{checkout_id}"
             active_id = run_store.get(active_slot)
             active_state = run_store.get(active_id) if active_id else None
+            active_state = expire_if_lost(active_id, active_state) if active_id else active_state
 
             idempotency_slot = f"browser-run-idempotency:{checkout_id}:{idempotency_key}" if idempotency_key else None
             if idempotency_slot:
@@ -342,24 +362,11 @@ def create_app(
                 if existing_id:
                     existing_state = run_store.get(existing_id)
                     if existing_state:
+                        existing_state = expire_if_lost(existing_id, existing_state)
                         return browser_run_response(existing_state)
 
             if active_state and active_state.get("place_clicked"):
                 raise HTTPException(409, "An order may already have been placed for this checkout")
-            if (
-                active_state
-                and active_state.get("status") not in {"placed", "dry_run_complete", "cancelled", "expired", "failed"}
-                and browser_run_is_stale(active_state)
-            ):
-                log = list(active_state.get("log", []))
-                log.append("Browser worker considered lost after 45 minutes")
-                active_state.update(
-                    status="expired",
-                    reason="worker_lost",
-                    updated_at=datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
-                    log=log[-20:],
-                )
-                run_store.put(active_id, active_state)
 
             try:
                 checkout = service.get(checkout_id)
@@ -368,13 +375,7 @@ def create_app(
             if checkout["status"] != "handoff":
                 raise HTTPException(409, "Checkout must be in handoff before starting a browser run")
 
-            if active_state and active_state.get("status") not in {
-                "placed",
-                "dry_run_complete",
-                "cancelled",
-                "expired",
-                "failed",
-            }:
+            if active_state and active_state.get("status") not in TERMINAL_RUN_STATUSES:
                 raise HTTPException(409, "Another browser run is active for this checkout")
 
             run_id = uuid.uuid4().hex
@@ -413,6 +414,7 @@ def create_app(
         state = run_store.get(run_id)
         if state is None:
             raise HTTPException(404, "Browser run not found")
+        state = expire_if_lost(run_id, state)
         return browser_run_response(state)
 
     @api.post("/v1/browser-runs/{run_id}/code")
