@@ -65,9 +65,9 @@ checkout and browser-run requests regardless of the search URL. The MCP server a
 uses `TPS_SEARCH_URL` and optional `TPS_SEARCH_KEY` for `search_products` and `get_product`.
 
 Reply with your top 1-3 picks. Lead each pick with its price (`$X.XX`), adding
-`(was $Y.YY)` when `on_sale` is true and `reg_price` is set. When `image_url` exists,
-show the image as `![title](image_url)`. Include title, rating with review count, seller,
-and the product URL. Say why each fits the request. If nothing fits, say so. Don't stretch
+`(was $Y.YY)` when `on_sale` is true and `reg_price` is set. Include title, rating with
+review count, seller, and the product URL. Don't show `image_url`: the current index
+returns the same placeholder image for every product. Say why each fits the request. If nothing fits, say so. Don't stretch
 a near-miss into a match.
 
 ## 3. Checkout (only when the user asked to buy)
