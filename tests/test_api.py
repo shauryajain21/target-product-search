@@ -363,6 +363,38 @@ def test_browser_run_code_place_and_cancel_guards(tmp_path):
     assert run_store.pop_commands(run_id)[0]["type"] == "cancel"
 
 
+def test_browser_run_refuses_checkout_after_place_was_clicked(tmp_path):
+    runner = MemoryBrowserRunner()
+    run_store = MemoryRunStore()
+    headers = {"Authorization": "Bearer agent-key"}
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            CheckoutStore(tmp_path / "state.db"),
+            {"API_KEYS": "agent-key"},
+            browser_runner=runner,
+            run_store=run_store,
+        )
+    )
+    checkout_id = _create_handoff(client, headers)
+    run_id = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": False},
+    ).json()["run_id"]
+    state = run_store.get(run_id)
+    for status in ("starting", "awaiting_approval", "placed", "failed", "dry_run_complete"):
+        state.update(status=status, place_clicked=True)
+        run_store.put(run_id, state)
+        response = client.post(
+            f"/v1/checkouts/{checkout_id}/browser-runs",
+            headers=headers,
+            json={"dry_run": True},
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"] == "An order may already have been placed for this checkout"
+
+
 def test_browser_run_routes_return_501_without_dependencies(tmp_path):
     headers = {"Authorization": "Bearer agent-key"}
     client = TestClient(create_app(FakeSearch(), CheckoutStore(tmp_path / "state.db"), {"API_KEYS": "agent-key"}))

@@ -323,6 +323,12 @@ def create_app(
     ):
         browser_runs_required()
         with browser_run_lock:
+            active_slot = f"browser-active:{checkout_id}"
+            active_id = run_store.get(active_slot)
+            active_state = run_store.get(active_id) if active_id else None
+            if active_state and active_state.get("place_clicked"):
+                raise HTTPException(409, "An order may already have been placed for this checkout")
+
             idempotency_slot = f"browser-run-idempotency:{checkout_id}:{idempotency_key}" if idempotency_key else None
             if idempotency_slot:
                 existing_id = run_store.get(idempotency_slot)
@@ -338,18 +344,14 @@ def create_app(
             if checkout["status"] != "handoff":
                 raise HTTPException(409, "Checkout must be in handoff before starting a browser run")
 
-            active_slot = f"browser-active:{checkout_id}"
-            active_id = run_store.get(active_slot)
-            if active_id:
-                active_state = run_store.get(active_id)
-                if active_state and active_state.get("status") not in {
-                    "placed",
-                    "dry_run_complete",
-                    "cancelled",
-                    "expired",
-                    "failed",
-                }:
-                    raise HTTPException(409, "Another browser run is active for this checkout")
+            if active_state and active_state.get("status") not in {
+                "placed",
+                "dry_run_complete",
+                "cancelled",
+                "expired",
+                "failed",
+            }:
+                raise HTTPException(409, "Another browser run is active for this checkout")
 
             run_id = uuid.uuid4().hex
             state = {
