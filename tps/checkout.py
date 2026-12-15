@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -434,6 +435,8 @@ class CheckoutService:
         spend_max_per_day: float = 500,
         final_total_tolerance_pct: float = 0.15,
         final_total_tolerance_abs: float = 10.00,
+        catalog_url: str = "",
+        catalog_fetch: Callable[..., httpx.Response] | None = None,
     ):
         self.search = search
         self.store = store
@@ -443,6 +446,8 @@ class CheckoutService:
         self.spend_max_per_day = float(spend_max_per_day)
         self.final_total_tolerance_pct = float(final_total_tolerance_pct)
         self.final_total_tolerance_abs = float(final_total_tolerance_abs)
+        self.catalog_url = catalog_url.rstrip("/")
+        self.catalog_fetch = catalog_fetch or httpx.get
 
     def create(self, body: dict[str, Any], idempotency_key: str | None = None) -> dict[str, Any]:
         cached = self.store.by_idempotency("create", idempotency_key)
@@ -462,6 +467,14 @@ class CheckoutService:
             if quantity < 1:
                 raise CheckoutError(422, "quantity must be positive")
             product = self.search.get_product(tcin)
+            if product is None and self.catalog_url:
+                try:
+                    response = self.catalog_fetch(f"{self.catalog_url}/product/{tcin}", timeout=10)
+                    if response.status_code == 200:
+                        candidate = response.json()
+                        product = candidate if isinstance(candidate, dict) else None
+                except Exception:  # noqa: BLE001
+                    product = None
             if product is None:
                 raise CheckoutError(404, f"Product {tcin} not found")
             price = _money(product.get("price"))
