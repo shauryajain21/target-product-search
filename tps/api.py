@@ -335,6 +335,15 @@ def create_app(
             active_slot = f"browser-active:{checkout_id}"
             active_id = run_store.get(active_slot)
             active_state = run_store.get(active_id) if active_id else None
+
+            idempotency_slot = f"browser-run-idempotency:{checkout_id}:{idempotency_key}" if idempotency_key else None
+            if idempotency_slot:
+                existing_id = run_store.get(idempotency_slot)
+                if existing_id:
+                    existing_state = run_store.get(existing_id)
+                    if existing_state:
+                        return browser_run_response(existing_state)
+
             if active_state and active_state.get("place_clicked"):
                 raise HTTPException(409, "An order may already have been placed for this checkout")
             if (
@@ -351,14 +360,6 @@ def create_app(
                     log=log[-20:],
                 )
                 run_store.put(active_id, active_state)
-
-            idempotency_slot = f"browser-run-idempotency:{checkout_id}:{idempotency_key}" if idempotency_key else None
-            if idempotency_slot:
-                existing_id = run_store.get(idempotency_slot)
-                if existing_id:
-                    existing_state = run_store.get(existing_id)
-                    if existing_state:
-                        return browser_run_response(existing_state)
 
             try:
                 checkout = service.get(checkout_id)

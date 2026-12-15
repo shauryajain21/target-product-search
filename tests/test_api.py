@@ -276,9 +276,10 @@ def test_browser_run_code_place_and_cancel_guards(tmp_path):
         )
     )
     checkout_id = _create_handoff(client, headers)
+    idempotent_headers = {**headers, "Idempotency-Key": "run-once"}
     run_id = client.post(
         f"/v1/checkouts/{checkout_id}/browser-runs",
-        headers=headers,
+        headers=idempotent_headers,
         json={"dry_run": False},
     ).json()["run_id"]
     state = run_store.get(run_id)
@@ -394,6 +395,21 @@ def test_browser_run_refuses_checkout_after_place_was_clicked(tmp_path):
         )
         assert response.status_code == 409
         assert response.json()["detail"] == "An order may already have been placed for this checkout"
+
+    replay = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=idempotent_headers,
+        json={"dry_run": True},
+    )
+    assert replay.status_code == 200
+    assert replay.json()["run_id"] == run_id
+    different_key = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers={**headers, "Idempotency-Key": "run-again"},
+        json={"dry_run": True},
+    )
+    assert different_key.status_code == 409
+    assert different_key.json()["detail"] == "An order may already have been placed for this checkout"
 
 
 def test_stale_browser_run_expires_and_allows_a_new_run(tmp_path):
