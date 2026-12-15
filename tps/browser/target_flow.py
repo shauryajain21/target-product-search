@@ -310,7 +310,7 @@ class TargetCheckoutFlow:
             await submit.first.click()
             current_field = await self._wait_for_next_sign_in_field("password")
             if current_field is None:
-                await self._fail_sign_in("no next step after password submit")
+                await self._log("No further sign-in step after password; verifying account page")
 
         if current_field == "verification":
             await self._log(

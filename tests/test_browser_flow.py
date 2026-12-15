@@ -95,7 +95,7 @@ if (path === "/account") {
       "account-health-consent",
       "account-health-consent-fallback",
       "account-no-next-email",
-      "account-no-next-password",
+      "account-password-home-redirect",
     ].includes(scenario)
   ) {
     if (sessionStorage.getItem("account-signed-in")) {
@@ -140,8 +140,12 @@ if (path === "/account") {
       const showPassword = () => {
         app.innerHTML = '<h1>Sign in</h1><label>Password <input type="password" aria-label="Password"></label><button id="submit">Sign in</button>';
         document.getElementById("submit").onclick = () => {
-          if (scenario === "account-no-next-password") {
-            app.innerHTML = "<h1>Checking your credentials</h1><div>Loading</div>";
+          if (scenario === "account-password-home-redirect") {
+            const state = readState();
+            state.password_redirected = true;
+            writeState(state);
+            sessionStorage.setItem("account-signed-in", "1");
+            window.location.href = "/";
           } else if (scenario === "account-login-rejected") {
             sessionStorage.setItem("account-password-submitted", "1");
             app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label>';
@@ -761,14 +765,7 @@ def test_target_flow_fails_when_account_stays_signed_out(tmp_path):
     assert place_state_at_click == []
 
 
-@pytest.mark.parametrize(
-    ("scenario", "failure_message"),
-    [
-        ("account-no-next-email", "no next step after email submit"),
-        ("account-no-next-password", "no next step after password submit"),
-    ],
-)
-def test_target_flow_fails_when_submit_has_no_next_step(tmp_path, scenario, failure_message):
+def test_target_flow_fails_when_email_submit_has_no_next_step(tmp_path):
     class FastClock:
         def __init__(self):
             self.now = 0
@@ -785,7 +782,7 @@ def test_target_flow_fails_when_submit_has_no_next_step(tmp_path, scenario, fail
         _run_flow(
             tmp_path,
             dry_run=True,
-            scenario=scenario,
+            scenario="account-no-next-email",
             clock=clock,
             sleep=clock.sleep,
         )
@@ -793,8 +790,39 @@ def test_target_flow_fails_when_submit_has_no_next_step(tmp_path, scenario, fail
 
     assert result["status"] == "failed"
     assert result["reason"] == "sign_in_failed"
-    assert failure_message in "\n".join(result["log"])
+    assert "no next step after email submit" in "\n".join(result["log"])
     assert result["screenshot_path"] is not None
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_target_flow_verifies_account_after_password_redirect_without_indicator(tmp_path):
+    class FastClock:
+        def __init__(self):
+            self.now = 0
+
+        def __call__(self):
+            return self.now
+
+        async def sleep(self, seconds):
+            self.now += seconds
+            await asyncio.sleep(0)
+
+    clock = FastClock()
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(
+            tmp_path,
+            dry_run=True,
+            scenario="account-password-home-redirect",
+            clock=clock,
+            sleep=clock.sleep,
+        )
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert "No further sign-in step after password; verifying account page" in result["log"]
+    assert "Target sign-in step complete" in result["log"]
+    assert cart["password_redirected"] is True
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
