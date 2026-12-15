@@ -31,6 +31,13 @@ const makeRow = (item, saved, saveAvailable = true) => {
 };
 function renderCart() {
   const state = readState();
+  const subtotal = state.cart.reduce((sum, item) => sum + item.quantity * 10, 0);
+  const total = subtotal + Math.round(subtotal * 0.08 * 100) / 100;
+  const guestTotals = scenario === "guest-cart-total"
+    ? `<p>Subtotal ${price(subtotal)}</p><p>Order total ${price(total)}</p>`
+    : scenario === "guest-cart-subtotal"
+      ? `<p>Subtotal ${price(subtotal)}</p>`
+      : "";
   const navItem = scenario === "nav-cart-item"
     ? '<nav><ul><li><a href="/account">My account</a></li></ul></nav>'
     : "";
@@ -39,7 +46,7 @@ function renderCart() {
     : "";
   app.innerHTML = `${navItem}<h1>Your cart</h1>
     ${state.cart.length || unexpectedItem ? `<ul id="cart-items">${state.cart.map(item => makeRow(item, false, !(scenario === "unsaveable-requested" && item.tcin === "1"))).join("")}${unexpectedItem}</ul>` : "<p>Your cart is empty</p>"}
-    <h2>Saved for later</h2>
+    <h2>Saved for later</h2>${guestTotals}
     <ul id="saved-items">${state.saved.map(item => makeRow(item, true)).join("")}</ul>`;
   app.querySelectorAll("[data-save]").forEach(button => button.onclick = () => {
     const row = button.closest("li");
@@ -352,11 +359,12 @@ class FakeApi:
         return {"status": "placed"}
 
 
-def _initial_state(dry_run=False):
+def _initial_state(dry_run=False, guest=False):
     return {
         "run_id": "run-test",
         "checkout_id": "checkout-test",
         "dry_run": dry_run,
+        "guest": guest,
         "status": "starting",
         "reason": None,
         "live_view_url": "https://live.test/vnc.html",
@@ -376,6 +384,7 @@ async def _run_flow(
     *,
     tcin="1",
     dry_run=False,
+    guest=False,
     initial_cart=None,
     initial_saved=None,
     final_status="handoff",
@@ -397,8 +406,9 @@ async def _run_flow(
         except PlaywrightError:
             pytest.skip("Playwright Chromium is not installed")
         context = await browser.new_context()
-        state = _initial_state(dry_run)
+        state = _initial_state(dry_run, guest=guest)
         place_state_at_click = []
+        main_frame_urls = []
         await context.expose_function(
             "__tpsPlaceClick",
             lambda: place_state_at_click.append(state.get("place_clicked")),
@@ -417,6 +427,10 @@ async def _run_flow(
             }}"""
         )
         page = await context.new_page()
+        page.on(
+            "framenavigated",
+            lambda frame: main_frame_urls.append(frame.url) if frame.parent_frame is None else None,
+        )
 
         async def fulfill_target(route):
             if scenario == "captcha-frame-late" and route.request.url.endswith("/verification"):
@@ -606,6 +620,7 @@ async def _run_flow(
         cart_state = await page.evaluate('() => JSON.parse(sessionStorage.getItem("cart-state"))')
         if human_sign_in:
             cart_state["sign_in_submissions"] = sign_in_submissions
+        cart_state["main_frame_urls"] = main_frame_urls
         await context.close()
         await browser.close()
         return result, api, cart_state, writes, place_state_at_click
@@ -668,6 +683,58 @@ def test_target_flow_dry_run_restores_cart_without_placing(tmp_path):
     assert cart["cart"] == existing
     assert api.final_calls
     assert api.complete_calls == []
+
+
+def test_guest_dry_run_uses_cart_total_without_sign_in_or_checkout(tmp_path):
+    result, api, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, guest=True, scenario="guest-cart-total")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert result["totals"] == {"subtotal": 10.0, "shipping": None, "tax": None, "total": 10.8}
+    assert result["totals_source"] == "cart_total"
+    assert "Guest mode: skipping Target sign-in" in result["log"]
+    assert not any("/account" in url or "/checkout" in url for url in cart["main_frame_urls"])
+    assert result["cart_restored"] is True
+    assert result["place_clicked"] is False
+    assert api.final_calls == [("checkout-test", 10.8, "run-test-final")]
+    assert api.complete_calls == []
+    assert cart["cart"] == []
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_guest_dry_run_uses_cart_subtotal_when_no_total_is_shown(tmp_path):
+    result, api, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, guest=True, scenario="guest-cart-subtotal")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert result["totals"]["subtotal"] == 10.0
+    assert result["totals"]["total"] == 10.0
+    assert result["totals_source"] == "cart_subtotal"
+    assert "Guest dry run using cart subtotal as total" in result["log"]
+    assert not any("/account" in url or "/checkout" in url for url in cart["main_frame_urls"])
+    assert result["cart_restored"] is True
+    assert api.final_calls == [("checkout-test", 10.0, "run-test-final")]
+    assert api.complete_calls == []
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_guest_dry_run_fails_when_cart_has_no_readable_total_or_subtotal(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, guest=True, scenario="guest-cart-no-total")
+    )
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "page_changed"
+    assert "Target page did not match the expected checkout step" in result["log"]
+    assert result["screenshot_path"].endswith("-cart.png")
+    assert not any("/account" in url or "/checkout" in url for url in cart["main_frame_urls"])
+    assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
 
 
 @pytest.mark.parametrize("scenario", ["account-direct-password", "account-password-choice"])

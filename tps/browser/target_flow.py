@@ -658,7 +658,11 @@ class TargetCheckoutFlow:
         await self._log("Target order recorded", status="placed", reason=None)
 
     async def _run_steps(self) -> None:
-        await self._sign_in()
+        guest = bool(self.state.get("guest"))
+        if guest:
+            await self._log("Guest mode: skipping Target sign-in")
+        else:
+            await self._sign_in()
         await self._log("Checking existing cart", status="adding_items", reason=None)
         await self._open_cart()
         await self._save_existing_cart_items()
@@ -669,7 +673,24 @@ class TargetCheckoutFlow:
             await self._add_item(item)
         await self._open_cart()
         await self._verify_cart()
-        await self._log("Cart items verified", status="at_checkout")
+        await self._log("Cart items verified", status="at_cart" if guest else "at_checkout")
+        if guest:
+            totals = await self._read_totals()
+            if totals["total"] is None:
+                if totals["subtotal"] is None:
+                    await self._unknown_page("cart")
+                totals["total"] = totals["subtotal"]
+                await self._log(
+                    "Guest dry run using cart subtotal as total",
+                    totals=totals,
+                    totals_source="cart_subtotal",
+                )
+            else:
+                await self._log("Guest dry run using cart total", totals=totals, totals_source="cart_total")
+            await self._record_final_total()
+            await self._restore_cart()
+            await self._log("Dry run complete; no order placed", status="dry_run_complete", reason=None)
+            return
         await self.page.goto(TARGET_CHECKOUT, wait_until="domcontentloaded")
         await self._wait_for_captcha("at_checkout")
         body = (await Selectors.body_text(self.page)).lower()
