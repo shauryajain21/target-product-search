@@ -282,26 +282,59 @@ class TargetCheckoutFlow:
             return None
         return str(screenshot)
 
+    def _redact_credentials(self, value: str) -> str:
+        for credential in (self.email, self.password):
+            if credential:
+                value = value.replace(credential, "[REDACTED]")
+        return value
+
+    async def _save_page_diagnostics(self, suffix: str) -> dict[str, str]:
+        diagnostics_dir = self.profile_dir / "run-screenshots"
+        try:
+            diagnostics_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:  # noqa: BLE001
+            return {}
+
+        paths = {}
+        html_path = diagnostics_dir / f"{self.state['run_id']}-{suffix}.html"
+        try:
+            html = self._redact_credentials(await self.page.content())
+            html_path.write_text(html, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        else:
+            paths["html_path"] = str(html_path)
+
+        aria_path = diagnostics_dir / f"{self.state['run_id']}-{suffix}.aria.txt"
+        try:
+            aria_snapshot = await self.page.locator("body").aria_snapshot()
+            aria_path.write_text(self._redact_credentials(aria_snapshot), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        else:
+            paths["aria_snapshot_path"] = str(aria_path)
+        return paths
+
     def _page_url_without_query(self) -> str:
         try:
             parsed = urlsplit(str(self.page.url))
             page_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
         except Exception:  # noqa: BLE001
             return "unavailable"
-        if self.password:
-            page_url = page_url.replace(self.password, "[REDACTED]")
-        return page_url
+        return self._redact_credentials(page_url)
 
     def _safe_exception_message(self, error: Exception) -> str:
-        message = str(error)
-        if self.password:
-            message = message.replace(self.password, "[REDACTED]")
+        message = self._redact_credentials(str(error))
         return " ".join(message.split())[:300]
 
     async def _unknown_page(self, step: str) -> None:
-        path = await self._save_screenshot(step)
-        if path:
-            await self._update(screenshot_path=path)
+        fields = {}
+        screenshot_path = await self._save_screenshot(step)
+        if screenshot_path:
+            fields["screenshot_path"] = screenshot_path
+        fields.update(await self._save_page_diagnostics(step))
+        if fields:
+            await self._update(**fields)
         await self._stop(
             "failed",
             "page_changed",
@@ -627,6 +660,7 @@ class TargetCheckoutFlow:
             fields = {"status": "failed", "reason": "page_changed"}
             if screenshot_path:
                 fields["screenshot_path"] = screenshot_path
+            fields.update(await self._save_page_diagnostics("error"))
             await self._log(
                 f"Browser flow stopped after {type(error).__name__}: "
                 f"{self._safe_exception_message(error)}; page={self._page_url_without_query()}",

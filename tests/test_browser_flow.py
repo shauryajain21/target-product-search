@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tps.browser.target_flow import TargetCheckoutFlow
+from tps.browser.target_flow import TargetCheckoutFlow, _FlowStop
 
 pytest.importorskip("playwright.async_api")
 
@@ -560,13 +560,25 @@ def test_target_flow_fails_when_account_stays_signed_out(tmp_path):
 def test_target_flow_logs_timeout_details_and_saves_error_screenshot(tmp_path):
     from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+    email = "buyer@example.com"
     password = "not-logged-to-output"
+
+    class TimeoutBody:
+        async def aria_snapshot(self):
+            return f"Email {email}; password {password}"
 
     class TimeoutPage:
         url = "https://www.target.com/signin?session=hidden"
 
         async def goto(self, *args, **kwargs):
             raise PlaywrightTimeoutError(f"Navigation timed out for {password}: {'x' * 400}")
+
+        async def content(self):
+            return f"<p>{email}</p><input value='{password}'>"
+
+        def locator(self, selector):
+            assert selector == "body"
+            return TimeoutBody()
 
         async def screenshot(self, *, path, full_page):
             assert full_page is True
@@ -580,7 +592,7 @@ def test_target_flow_logs_timeout_details_and_saves_error_screenshot(tmp_path):
         None,
         _initial_state(),
         [],
-        "buyer@example.com",
+        email,
         password,
         tmp_path,
     )
@@ -588,6 +600,8 @@ def test_target_flow_logs_timeout_details_and_saves_error_screenshot(tmp_path):
     result = asyncio.run(flow.run())
 
     screenshot_path = tmp_path / "run-screenshots" / "run-test-error.png"
+    html_path = tmp_path / "run-screenshots" / "run-test-error.html"
+    aria_path = tmp_path / "run-screenshots" / "run-test-error.aria.txt"
     error_log = next(line for line in result["log"] if "TimeoutError:" in line)
     summary = error_log.split("TimeoutError: ", 1)[1].split("; page=", 1)[0]
     assert result["status"] == "failed"
@@ -595,11 +609,73 @@ def test_target_flow_logs_timeout_details_and_saves_error_screenshot(tmp_path):
     assert "TimeoutError" in error_log
     assert "[REDACTED]" in error_log
     assert password not in error_log
+    assert email not in error_log
     assert len(summary) == 300
     assert "https://www.target.com/signin" in error_log
     assert "session=hidden" not in error_log
     assert result["screenshot_path"] == str(screenshot_path)
     assert screenshot_path.read_bytes() == b"fixture screenshot"
+    assert result["html_path"] == str(html_path)
+    assert result["aria_snapshot_path"] == str(aria_path)
+    assert "[REDACTED]" in html_path.read_text()
+    assert email not in html_path.read_text()
+    assert password not in html_path.read_text()
+    assert "[REDACTED]" in aria_path.read_text()
+    assert email not in aria_path.read_text()
+    assert password not in aria_path.read_text()
+
+
+def test_unknown_page_saves_html_and_aria_diagnostics(tmp_path):
+    email = "buyer@example.com"
+    password = "not-logged-to-output"
+
+    class DiagnosticBody:
+        async def aria_snapshot(self):
+            return f"Email {email}; password {password}"
+
+    class DiagnosticPage:
+        url = "https://www.target.com/product"
+
+        async def screenshot(self, *, path, full_page):
+            assert full_page is True
+            Path(path).write_bytes(b"fixture screenshot")
+
+        async def content(self):
+            return f"<p>{email}</p><input value='{password}'>"
+
+        def locator(self, selector):
+            assert selector == "body"
+            return DiagnosticBody()
+
+    flow = TargetCheckoutFlow(
+        DiagnosticPage(),
+        list,
+        list,
+        None,
+        _initial_state(),
+        [],
+        email,
+        password,
+        tmp_path,
+    )
+
+    with pytest.raises(_FlowStop):
+        asyncio.run(flow._unknown_page("product"))
+
+    screenshot_path = tmp_path / "run-screenshots" / "run-test-product.png"
+    html_path = tmp_path / "run-screenshots" / "run-test-product.html"
+    aria_path = tmp_path / "run-screenshots" / "run-test-product.aria.txt"
+    assert flow.state["reason"] == "page_changed"
+    assert flow.state["screenshot_path"] == str(screenshot_path)
+    assert flow.state["html_path"] == str(html_path)
+    assert flow.state["aria_snapshot_path"] == str(aria_path)
+    assert screenshot_path.read_bytes() == b"fixture screenshot"
+    assert "[REDACTED]" in html_path.read_text()
+    assert email not in html_path.read_text()
+    assert password not in html_path.read_text()
+    assert "[REDACTED]" in aria_path.read_text()
+    assert email not in aria_path.read_text()
+    assert password not in aria_path.read_text()
 
 
 def test_requested_item_left_in_cart_is_not_removed_during_restore(tmp_path):
