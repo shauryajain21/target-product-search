@@ -8,6 +8,13 @@ import uuid
 from typing import Any, Protocol
 
 
+TERMINAL_RUN_STATUSES = frozenset({"placed", "dry_run_complete", "cancelled", "expired", "failed"})
+
+
+def is_terminal_status(status: str | None) -> bool:
+    return status in TERMINAL_RUN_STATUSES
+
+
 class BrowserRunner(Protocol):
     def start(self, run_id: str, checkout_id: str, items: list[dict], dry_run: bool) -> None: ...
 

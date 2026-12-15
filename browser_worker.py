@@ -15,6 +15,7 @@ from urllib.parse import quote
 import httpx
 import modal
 
+from tps.browser.runs import is_terminal_status
 from tps.browser.target_flow import TargetCheckoutFlow
 from tps.modal_names import modal_names
 
@@ -162,6 +163,8 @@ async def _run_browser(
 )
 def run_checkout(run_id: str, checkout_id: str, items: list[dict], dry_run: bool) -> None:
     existing_state = RUNS.get(run_id) or {}
+    if is_terminal_status(existing_state.get("status")):
+        return
     if existing_state.get("place_clicked"):
         existing_state.update(status="failed", reason="place_already_clicked")
         _write_state(run_id, existing_state)
