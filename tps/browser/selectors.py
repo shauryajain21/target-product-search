@@ -40,7 +40,7 @@ class TargetSelectors:
 
     @staticmethod
     def cart_item_rows(page):
-        return page.get_by_role("listitem")
+        return page.get_by_role("listitem").filter(has=page.locator('a[href*="/p/"]'))
 
     @staticmethod
     def row_links(row):

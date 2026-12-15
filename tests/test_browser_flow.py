@@ -29,10 +29,13 @@ const makeRow = (item, saved, saveAvailable = true) => {
 };
 function renderCart() {
   const state = readState();
+  const navItem = scenario === "nav-cart-item"
+    ? '<nav><ul><li><a href="/account">My account</a></li></ul></nav>'
+    : "";
   const unexpectedItem = scenario === "extra-cart"
     ? '<li><a href="/p/-/A-999">Unexpected item</a><button type="button">Remove</button></li>'
     : "";
-  app.innerHTML = `<h1>Your cart</h1>
+  app.innerHTML = `${navItem}<h1>Your cart</h1>
     ${state.cart.length || unexpectedItem ? `<ul id="cart-items">${state.cart.map(item => makeRow(item, false, !(scenario === "unsaveable-requested" && item.tcin === "1"))).join("")}${unexpectedItem}</ul>` : "<p>Your cart is empty</p>"}
     <h2>Saved for later</h2>
     <ul id="saved-items">${state.saved.map(item => makeRow(item, true)).join("")}</ul>`;
@@ -383,6 +386,18 @@ def test_requested_item_left_in_cart_is_not_removed_during_restore(tmp_path):
     assert cart["place_count"] == 0
     assert place_state_at_click == []
     assert api.final_calls == []
+
+
+def test_cart_navigation_list_item_is_ignored(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="nav-cart-item")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert result["cart_restored"] is True
+    assert cart["cart"] == []
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
 
 
 def test_target_flow_captcha_waits_for_human_then_clears(tmp_path):
