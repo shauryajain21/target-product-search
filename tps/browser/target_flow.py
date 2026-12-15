@@ -130,7 +130,13 @@ class TargetCheckoutFlow:
                 return True
         return False
 
-    async def _wait_for_captcha(self, resume_status: str, *, detection_timeout: float | None = None) -> None:
+    async def _wait_for_captcha(
+        self,
+        resume_status: str,
+        *,
+        detection_timeout: float | None = None,
+        waiting_message: str = "Human verification required; waiting for the challenge to clear",
+    ) -> None:
         detection_window = self.captcha_detection_timeout if detection_timeout is None else detection_timeout
         deadline = self.clock() + detection_window
         while True:
@@ -142,11 +148,7 @@ class TargetCheckoutFlow:
             await self.sleep(min(0.25, remaining))
         resume_status = self.state.get("status", resume_status)
         resume_reason = self.state.get("reason")
-        await self._log(
-            "Human verification required; waiting for the challenge to clear",
-            status="needs_human",
-            reason="captcha",
-        )
+        await self._log(waiting_message, status="needs_human", reason="captcha")
         deadline = self.clock() + self.captcha_timeout
         while self.clock() < deadline:
             for command in await self._commands():
@@ -237,9 +239,16 @@ class TargetCheckoutFlow:
             "Target page did not match the expected checkout step",
         )
 
-    async def _open_cart(self) -> None:
+    async def _open_cart(self, *, restoring: bool = False) -> None:
         await self.page.goto(TARGET_CART, wait_until="domcontentloaded")
-        await self._wait_for_captcha("adding_items")
+        await self._wait_for_captcha(
+            self.state.get("status", "adding_items"),
+            waiting_message=(
+                "Waiting for verification to restore the cart"
+                if restoring
+                else "Human verification required; waiting for the challenge to clear"
+            ),
+        )
 
     async def _save_existing_cart_items(self) -> None:
         rows = Selectors.cart_item_rows(self.page)
@@ -428,8 +437,11 @@ class TargetCheckoutFlow:
     async def _restore_cart(self) -> None:
         if self.state.get("cart_restored"):
             return
+        if not self._added_tcins and not self._saved_for_later:
+            await self._log("Cart restoration skipped; no cart changes were made", cart_restored=True)
+            return
         try:
-            await self._open_cart()
+            await self._open_cart(restoring=True)
             await self._remove_run_items()
             await self._move_saved_items_back()
             await self._update(cart_restored=True)

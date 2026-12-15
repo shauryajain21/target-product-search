@@ -120,7 +120,11 @@ if (path === "/verification") {
     };
   }
 } else if (path === "/cart") {
-  renderCart();
+  if (scenario === "restore-captcha" && !sessionStorage.getItem("captcha-cleared")) {
+    app.innerHTML = '<iframe id="challenge-frame" src="/verification"></iframe>';
+  } else {
+    renderCart();
+  }
 } else if (path === "/checkout") {
   const state = readState();
   const subtotal = state.cart.reduce((sum, item) => sum + item.quantity * 10, 0);
@@ -291,7 +295,10 @@ async def _run_flow(
             code_timeout=2 if scenario == "code-captcha" else 0.05,
             approval_timeout=0.1,
         )
-        task = asyncio.create_task(flow.run())
+        restore_only = scenario == "restore-captcha"
+        if restore_only:
+            flow._added_tcins.add("1")
+        task = asyncio.create_task(flow._restore_cart() if restore_only else flow.run())
         if challenge:
             for _ in range(100):
                 if state.get("status") == "needs_human":
@@ -333,7 +340,18 @@ async def _run_flow(
             assert state["status"] == "needs_human"
             assert state["reason"] == "captcha"
             await page.locator("#challenge-frame").evaluate("frame => frame.remove()")
+        elif scenario == "restore-captcha":
+            for _ in range(100):
+                if state.get("status") == "needs_human":
+                    break
+                await asyncio.sleep(0.01)
+            assert state["status"] == "needs_human"
+            assert state["reason"] == "captcha"
+            assert any("Waiting for verification to restore the cart" in line for line in state["log"])
+            await page.locator("#challenge-frame").evaluate("frame => frame.remove()")
         result = await task
+        if restore_only:
+            result = dict(flow.state)
         cart_state = await page.evaluate('() => JSON.parse(sessionStorage.getItem("cart-state"))')
         await context.close()
         await browser.close()
@@ -466,6 +484,46 @@ def test_target_flow_detects_late_quick_verification_in_frame(tmp_path):
     assert any("Human verification required" in line for line in result["log"])
     assert any(write["status"] == "needs_human" and write["reason"] == "captcha" for write in writes)
     assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_restore_cart_without_changes_skips_target_navigation(tmp_path):
+    from tps.browser.target_flow import TargetCheckoutFlow
+
+    class UnexpectedPage:
+        async def goto(self, *args, **kwargs):
+            raise AssertionError("cart navigation should be skipped")
+
+    writes = []
+    flow = TargetCheckoutFlow(
+        UnexpectedPage(),
+        writes.append,
+        list,
+        None,
+        _initial_state(),
+        [],
+        "",
+        "",
+        tmp_path,
+    )
+
+    asyncio.run(flow._restore_cart())
+
+    assert flow.state["cart_restored"] is True
+    assert "Cart restoration skipped; no cart changes were made" in flow.state["log"]
+
+
+def test_restore_cart_waits_for_verification_when_cart_was_changed(tmp_path):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="restore-captcha")
+    )
+
+    assert result["cart_restored"] is True
+    assert any(
+        write["status"] == "needs_human" and "Waiting for verification to restore the cart" in write["log"]
+        for write in writes
+    )
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
