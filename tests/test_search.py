@@ -3,9 +3,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from fastapi.testclient import TestClient
 
+from tps.api import create_app
 from tps.build import build_tantivy
 from tps.catalog import load_records, normalize
+from tps.checkout import CheckoutStore
 from tps.search import ProductSearch
 
 ROOT = Path(__file__).parents[1]
@@ -26,6 +29,50 @@ def test_builds_local_tantivy_and_finds_target_sample(tmp_path):
     assert meta["total_docs"] == 200
     assert result["results"][0]["tcin"] == "1011099367"
     assert Path(tmp_path / "index" / "brands.json").exists()
+
+
+def test_bm25_query_with_hyphen_finds_oxo_ladle(tmp_path):
+    search, _ = _build(tmp_path)
+
+    result = search.search("OXO Steel - Ladle", mode="bm25", k=5, parse_query=True)
+
+    assert any(row["tcin"] == "1011257837" for row in result["results"])
+
+
+def test_api_search_treats_query_syntax_as_plain_terms(tmp_path):
+    search, _ = _build(tmp_path)
+    client = TestClient(
+        create_app(
+            search,
+            CheckoutStore(tmp_path / "state.db"),
+            {"ALLOW_NO_AUTH": "1"},
+        )
+    )
+    queries = (
+        ("OXO Steel - Ladle", True),
+        ("OXO: Steel Ladle", True),
+        ('"OXO Steel Ladle', True),
+        ("OXO Steel (Ladle", True),
+        ("OXO Steel + Ladle ^ ~ * [Ladle] {Steel} ! \\ /", True),
+        ("OXO AND Steel Ladle", True),
+        ("OXO OR Steel Ladle", True),
+        ("OXO NOT Steel Ladle", True),
+        ("AND", False),
+        ("OR", False),
+        ("NOT", False),
+        ("-", False),
+    )
+
+    for query, expect_ladle in queries:
+        for path in ("/search", "/v1/search"):
+            response = client.get(path, params={"q": query, "mode": "bm25"})
+
+            assert response.status_code == 200, (path, query)
+            results = response.json()["results"]
+            if expect_ladle:
+                assert any(row["tcin"] == "1011257837" for row in results), (path, query)
+            else:
+                assert results == [], (path, query)
 
 
 def test_price_parse_and_filters_apply_to_bm25_branch(tmp_path):

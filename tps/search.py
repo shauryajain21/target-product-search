@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -34,6 +35,14 @@ LEGACY_FIELDS = (
     "image_url",
     "score",
 )
+
+_TANTIVY_OPERATORS = re.compile(r"\b(?:AND|OR|NOT)\b", re.IGNORECASE)
+_QUERY_SYNTAX = re.compile(r"[^\w\s]")
+
+
+def _plain_query_terms(query: str) -> str:
+    without_operators = _TANTIVY_OPERATORS.sub(" ", query)
+    return " ".join(_QUERY_SYNTAX.sub(" ", without_operators).split())
 
 
 def _rerank_text(doc: dict[str, Any]) -> str:
@@ -202,14 +211,14 @@ class ProductSearch:
         effective_mode = mode
         if effective_mode in {"hybrid", "vector"} and (self.vec_index is None or self.embedder is None):
             effective_mode = "bm25"
-        query_text = clean or q
+        query_text = _plain_query_terms(clean or q)
         has_filters = any(value is not None for value in effective_filters.values())
         fetch_k = max(k * 6, 150) if has_filters else max(k * 3, 60)
         excluded_unknown_price: set[str] = set()
         candidate_limit = 50 if rerank else fetch_k
 
         bm25_ranked: list[tuple[str, float, dict[str, Any]]] = []
-        if effective_mode in {"bm25", "hybrid"}:
+        if query_text and effective_mode in {"bm25", "hybrid"}:
             parsed = self.index.parse_query(
                 query_text,
                 default_field_names=[
@@ -240,7 +249,12 @@ class ProductSearch:
                     excluded_unknown_price.add(doc["tcin"])
 
         vec_ranked: list[tuple[str, float, dict[str, Any]]] = []
-        if effective_mode in {"vector", "hybrid"} and self.vec_index is not None and self.embedder is not None:
+        if (
+            query_text
+            and effective_mode in {"vector", "hybrid"}
+            and self.vec_index is not None
+            and self.embedder is not None
+        ):
             vector = next(
                 self.embedder.embed([f"Represent this sentence for searching relevant passages: {query_text}"])
             ).astype(np.float32)
