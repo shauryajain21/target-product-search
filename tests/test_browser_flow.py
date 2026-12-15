@@ -91,8 +91,15 @@ if (path === "/verification") {
   if (scenario === "captcha" && !sessionStorage.getItem("captcha-cleared")) {
     app.innerHTML += '<div id="challenge">Verify you are human</div>';
   }
-  if (scenario === "captcha-frame" && !sessionStorage.getItem("captcha-cleared")) {
-    app.innerHTML += '<iframe id="challenge-frame" src="/verification"></iframe>';
+  if (["captcha-frame", "captcha-frame-late"].includes(scenario) && !sessionStorage.getItem("captcha-cleared")) {
+    const attachChallenge = () => {
+      app.innerHTML += '<iframe id="challenge-frame" src="/verification"></iframe>';
+    };
+    if (scenario === "captcha-frame-late") {
+      setTimeout(attachChallenge, 300);
+    } else {
+      attachChallenge();
+    }
   }
 } else if (product) {
   const tcin = product[1];
@@ -226,6 +233,8 @@ async def _run_flow(
         page = await context.new_page()
 
         async def fulfill_target(route):
+            if scenario == "captcha-frame-late" and route.request.url.endswith("/verification"):
+                await asyncio.sleep(0.3)
             await route.fulfill(status=200, content_type="text/html", body=SITE_HTML)
 
         await page.route("https://www.target.com/**", fulfill_target)
@@ -278,6 +287,7 @@ async def _run_flow(
             tmp_path,
             poll_interval=0.01,
             captcha_timeout=5 if scenario == "code-captcha" else 1,
+            captcha_detection_timeout=0.75 if scenario == "captcha-frame-late" else 0.05,
             code_timeout=2 if scenario == "code-captcha" else 0.05,
             approval_timeout=0.1,
         )
@@ -315,7 +325,7 @@ async def _run_flow(
                 await asyncio.sleep(0.01)
             assert state["status"] == "needs_human"
             assert state["reason"] == "sign_in_code"
-        elif scenario == "captcha-frame":
+        elif scenario in {"captcha-frame", "captcha-frame-late"}:
             for _ in range(100):
                 if state.get("status") == "needs_human":
                     break
@@ -437,6 +447,19 @@ def test_target_flow_captcha_waits_for_human_then_clears(tmp_path):
 def test_target_flow_detects_quick_verification_in_frame(tmp_path):
     result, _, cart, writes, place_state_at_click = asyncio.run(
         _run_flow(tmp_path, dry_run=True, scenario="captcha-frame")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert any("Human verification required" in line for line in result["log"])
+    assert any(write["status"] == "needs_human" and write["reason"] == "captcha" for write in writes)
+    assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_target_flow_detects_late_quick_verification_in_frame(tmp_path):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="captcha-frame-late")
     )
 
     assert result["status"] == "dry_run_complete"

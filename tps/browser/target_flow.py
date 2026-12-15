@@ -16,6 +16,10 @@ from .selectors import TargetSelectors as Selectors
 TARGET_HOME = "https://www.target.com"
 TARGET_CART = f"{TARGET_HOME}/cart"
 TARGET_CHECKOUT = f"{TARGET_HOME}/checkout"
+CAPTCHA_TEXT = re.compile(
+    r"captcha|quick verification|verify\s+(?:you're|you are)\s+human|press\s*(?:&|and)\s*hold",
+    re.IGNORECASE,
+)
 
 
 class _FlowStop(Exception):
@@ -39,6 +43,7 @@ class TargetCheckoutFlow:
         clock=time.monotonic,
         poll_interval: float = 3,
         captcha_timeout: float = 600,
+        captcha_detection_timeout: float = 2,
         code_timeout: float = 600,
         approval_timeout: float = 900,
     ):
@@ -55,6 +60,7 @@ class TargetCheckoutFlow:
         self.clock = clock
         self.poll_interval = poll_interval
         self.captcha_timeout = captcha_timeout
+        self.captcha_detection_timeout = captcha_detection_timeout
         self.code_timeout = code_timeout
         self.approval_timeout = approval_timeout
         self._saved_for_later: list[dict[str, str]] = []
@@ -104,34 +110,36 @@ class TargetCheckoutFlow:
                     if not supplied_total.is_finite() or abs(supplied_total - checked_total) > Decimal("0.01"):
                         continue
                 return command
-            await self._wait_for_captcha(self.state.get("status", "starting"))
+            await self._wait_for_captcha(self.state.get("status", "starting"), detection_timeout=0)
             await self.sleep(min(self.poll_interval, max(0, deadline - self.clock())))
         return None
 
     async def _captcha_present(self) -> bool:
-        phrases = (
-            "captcha",
-            "quick verification",
-            "verify you're human",
-            "verify you are human",
-            "press & hold",
-            "press and hold",
-        )
         for frame in self.page.frames:
             frame_url = frame.url.lower()
             if any(marker in frame_url for marker in ("captcha", "challenge", "quick-verification")):
                 return True
             try:
+                challenge_text = frame.get_by_text(CAPTCHA_TEXT)
+                if await challenge_text.count() and await challenge_text.first.is_visible():
+                    return True
                 text = (await frame.locator("body").inner_text(timeout=500)).lower()
             except Exception:  # noqa: BLE001
                 text = ""
-            if any(phrase in text for phrase in phrases):
+            if CAPTCHA_TEXT.search(text):
                 return True
         return False
 
-    async def _wait_for_captcha(self, resume_status: str) -> None:
-        if not await self._captcha_present():
-            return
+    async def _wait_for_captcha(self, resume_status: str, *, detection_timeout: float | None = None) -> None:
+        detection_window = self.captcha_detection_timeout if detection_timeout is None else detection_timeout
+        deadline = self.clock() + detection_window
+        while True:
+            if await self._captcha_present():
+                break
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return
+            await self.sleep(min(0.25, remaining))
         resume_status = self.state.get("status", resume_status)
         resume_reason = self.state.get("reason")
         await self._log(
