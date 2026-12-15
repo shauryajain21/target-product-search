@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
+import uuid
 from pathlib import Path
+from typing import Any
 
 import modal
 
-APP_NAME = "target-product-search"
-VOLUME_NAME = "target-poc-data"
+from tps.modal_names import modal_names
+from tps.modal_volume import reload_volume
+
+MODAL_NAMES = modal_names()
+APP_NAME = MODAL_NAMES["TPS_APP_NAME"]
+VOLUME_NAME = MODAL_NAMES["TPS_VOLUME"]
 DATA_DIR = Path("/data")
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 
@@ -25,6 +32,8 @@ serve_image = (
         "torch>=2.4",
         "transformers>=4.45",
     )
+    .env(MODAL_NAMES)
+    .env({"TPS_CATALOG_URL": os.environ.get("TPS_CATALOG_URL", "")})
     .add_local_python_source("tps")
 )
 
@@ -43,21 +52,48 @@ class _TorchEmbedder:
 
     def embed(self, texts):
         with self.torch.inference_mode():
-            enc = self.tokenizer(
-                list(texts), padding=True, truncation=True, max_length=128, return_tensors="pt"
-            )
+            enc = self.tokenizer(list(texts), padding=True, truncation=True, max_length=128, return_tensors="pt")
             out = self.model(**enc)
             emb = self.torch.nn.functional.normalize(out.last_hidden_state[:, 0], p=2, dim=1)
-            for row in emb.numpy():
-                yield row
+            yield from emb.numpy()
+
+
 app = modal.App(APP_NAME)
 vol = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
+browser_runs = modal.Dict.from_name("tps-browser-runs", create_if_missing=True)
+
+
+class ModalBrowserRunner:
+    def __init__(self, function):
+        self.function = function
+
+    def start(self, run_id: str, checkout_id: str, items: list[dict], dry_run: bool, guest: bool = False) -> None:
+        self.function.spawn(run_id, checkout_id, items, dry_run, guest=guest)
+
+
+class ModalRunStore:
+    def __init__(self, store):
+        self.store = store
+        self.lock = threading.RLock()
+
+    def get(self, key: str) -> Any:
+        return self.store.get(key)
+
+    def put(self, key: str, value: Any) -> None:
+        self.store.put(key, value)
+
+    def push_command(self, run_id: str, command: dict[str, Any]) -> None:
+        with self.lock:
+            key = f"{run_id}:cmd"
+            commands = list(self.store.get(key, []) or [])
+            commands.append({**command, "command_id": uuid.uuid4().hex})
+            self.store.put(key, commands)
 
 
 @app.cls(
     image=serve_image,
     volumes={str(DATA_DIR): vol},
-    secrets=[modal.Secret.from_name("target-search-keys")],
+    secrets=[modal.Secret.from_name(MODAL_NAMES["TPS_KEYS_SECRET"])],
     cpu=4.0,
     memory=16384,
     scaledown_window=300,
@@ -120,7 +156,9 @@ class SearchService:
     def _maybe_reload(self):
         if time.monotonic() - self.meta_checked_at < 60:
             return
-        vol.reload()
+        if not reload_volume(vol):
+            self.meta_checked_at = time.monotonic()
+            return
         meta_path = DATA_DIR / "index" / "meta.json"
         new_meta = json.loads(meta_path.read_text())
         if new_meta.get("built_at") != self.search.meta.get("built_at") or self.vec_index is None:
@@ -135,7 +173,13 @@ class SearchService:
 
         state_dir = Path(os.getenv("TPS_STATE_DIR", DATA_DIR / "state"))
         store = CheckoutStore(state_dir / "checkouts.db", on_write=vol.commit)
-        api = create_app(self.search, store)
+        browser_function = modal.Function.from_name(MODAL_NAMES["TPS_BROWSER_APP"], "run_checkout")
+        api = create_app(
+            self.search,
+            store,
+            browser_runner=ModalBrowserRunner(browser_function),
+            run_store=ModalRunStore(browser_runs),
+        )
 
         @api.middleware("http")
         async def reload_index(request, call_next):

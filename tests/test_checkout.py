@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -27,6 +28,32 @@ def _handoff(service, quantity=1):
     checkout = _create(service, quantity)
     assert checkout["status"] == "ready"
     return service.confirm(checkout["id"])
+
+
+def test_checkout_store_closes_sqlite_connections_per_operation(tmp_path, monkeypatch):
+    closed = []
+    write_connection_counts = []
+    original_connect = sqlite3.connect
+
+    class TrackingConnection(sqlite3.Connection):
+        def close(self):
+            closed.append(self)
+            return super().close()
+
+    def tracking_connect(*args, **kwargs):
+        return original_connect(*args, factory=TrackingConnection, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    store = CheckoutStore(
+        tmp_path / "checkouts.db",
+        on_write=lambda: write_connection_counts.append(len(closed)),
+    )
+    assert len(closed) == 1
+    assert store.get("missing") is None
+    assert len(closed) == 2
+    store.create({"id": "checkout-1", "status": "ready"})
+    assert len(closed) == 3
+    assert write_connection_counts == [3]
 
 
 def test_ready_confirm_handoff_and_create_confirm_idempotency(tmp_path):
@@ -79,6 +106,86 @@ def test_missing_product_and_unknown_price(tmp_path):
     with pytest.raises(CheckoutError) as exc:
         service.create({"items": [{"tcin": "missing", "quantity": 1}]})
     assert exc.value.status_code == 404
+
+
+def test_checkout_uses_upstream_catalog_when_local_product_is_missing(tmp_path):
+    product = {
+        "tcin": "1015411086",
+        "title": "WWE 2K25",
+        "url": "https://www.target.com/p/wwe-2k25",
+        "price": 24.99,
+    }
+    requests = []
+
+    def fetch(url, timeout):
+        requests.append((url, timeout))
+        return httpx.Response(200, json=product)
+
+    service = CheckoutService(
+        FakeSearch(),
+        CheckoutStore(tmp_path / "checkouts.db"),
+        catalog_url="https://catalog.test/",
+        catalog_fetch=fetch,
+    )
+
+    checkout = service.create({"items": [{"tcin": "1015411086", "quantity": 1}]})
+
+    assert requests == [("https://catalog.test/product/1015411086", 10)]
+    assert checkout["estimated_subtotal"] == 24.99
+    assert checkout["items"][0] == {
+        "tcin": "1015411086",
+        "quantity": 1,
+        "unit_price": 24.99,
+        "line_total": 24.99,
+        "title": "WWE 2K25",
+        "url": "https://www.target.com/p/wwe-2k25",
+    }
+
+
+def test_checkout_upstream_catalog_404_remains_unknown_product(tmp_path):
+    service = CheckoutService(
+        FakeSearch(),
+        CheckoutStore(tmp_path / "checkouts.db"),
+        catalog_url="https://catalog.test",
+        catalog_fetch=lambda url, timeout: httpx.Response(404),
+    )
+
+    with pytest.raises(CheckoutError, match="Product 1015411086 not found") as exc:
+        service.create({"items": [{"tcin": "1015411086", "quantity": 1}]})
+
+    assert exc.value.status_code == 404
+
+
+def test_checkout_upstream_catalog_error_remains_unknown_product(tmp_path):
+    def fetch(url, timeout):
+        raise httpx.ConnectError("catalog unavailable")
+
+    service = CheckoutService(
+        FakeSearch(),
+        CheckoutStore(tmp_path / "checkouts.db"),
+        catalog_url="https://catalog.test",
+        catalog_fetch=fetch,
+    )
+
+    with pytest.raises(CheckoutError, match="Product 1015411086 not found") as exc:
+        service.create({"items": [{"tcin": "1015411086", "quantity": 1}]})
+
+    assert exc.value.status_code == 404
+
+
+def test_checkout_local_product_takes_precedence_over_upstream_catalog(tmp_path):
+    requests = []
+    service = CheckoutService(
+        FakeSearch(),
+        CheckoutStore(tmp_path / "checkouts.db"),
+        catalog_url="https://catalog.test",
+        catalog_fetch=lambda url, timeout: requests.append(url),
+    )
+
+    checkout = _create(service)
+
+    assert requests == []
+    assert checkout["estimated_subtotal"] == 15.97
 
 
 def test_final_total_within_tolerance_stays_in_handoff_and_can_be_rerecorded(tmp_path):

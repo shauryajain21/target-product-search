@@ -11,18 +11,49 @@ from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("Target Product Search")
 _transport = None
-PRODUCT_FIELDS = ("tcin", "title", "brand", "price", "reg_price", "on_sale", "rating_avg", "review_count", "url")
+PRODUCT_FIELDS = (
+    "tcin",
+    "title",
+    "brand",
+    "price",
+    "reg_price",
+    "on_sale",
+    "rating_avg",
+    "review_count",
+    "url",
+    "image_url",
+)
 
 
-async def _request(method: str, path: str, **kwargs) -> dict[str, Any]:
-    base_url = os.getenv("TPS_API_URL", "http://127.0.0.1:8000").rstrip("/")
-    api_key = os.getenv("TPS_API_KEY", "")
+async def _request(
+    method: str,
+    path: str,
+    *,
+    base_url_override: str | None = None,
+    api_key_override: str | None = None,
+    **kwargs,
+) -> dict[str, Any]:
+    base_url = (base_url_override or os.getenv("TPS_API_URL", "http://127.0.0.1:8000")).rstrip("/")
+    api_key = api_key_override if api_key_override is not None else os.getenv("TPS_API_KEY", "")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     async with httpx.AsyncClient(transport=_transport, timeout=20) as client:
         response = await client.request(method, f"{base_url}/v1/{path.lstrip('/')}", headers=headers, **kwargs)
     if response.is_error:
         raise RuntimeError(f"Target Product Search API returned HTTP {response.status_code}")
     return response.json()
+
+
+async def _search_request(method: str, path: str, **kwargs) -> dict[str, Any]:
+    search_url = os.getenv("TPS_SEARCH_URL", "").strip()
+    if search_url:
+        return await _request(
+            method,
+            path,
+            base_url_override=search_url,
+            api_key_override=os.getenv("TPS_SEARCH_KEY", ""),
+            **kwargs,
+        )
+    return await _request(method, path, **kwargs)
 
 
 def _compact_product(product: dict[str, Any]) -> dict[str, Any]:
@@ -64,6 +95,28 @@ def _compact_checkout(checkout: dict[str, Any]) -> dict[str, Any]:
     return output
 
 
+def _compact_browser_run(run: dict[str, Any]) -> dict[str, Any]:
+    fields = (
+        "run_id",
+        "checkout_id",
+        "dry_run",
+        "guest",
+        "status",
+        "reason",
+        "live_view_url",
+        "totals",
+        "final_total_check",
+        "order_id",
+        "charged_total",
+        "place_clicked",
+        "cart_restored",
+        "updated_at",
+        "log",
+        "as_of",
+    )
+    return {key: run.get(key) for key in fields if key in run}
+
+
 @mcp.tool()
 async def search_products(
     query: str,
@@ -85,7 +138,9 @@ async def search_products(
         "k": k,
         "parse": True,
     }
-    payload = await _request("GET", "search", params={key: value for key, value in params.items() if value is not None})
+    payload = await _search_request(
+        "GET", "search", params={key: value for key, value in params.items() if value is not None}
+    )
     return json.dumps(
         {"as_of": payload.get("as_of"), "results": [_compact_product(row) for row in payload.get("results", [])]},
         separators=(",", ":"),
@@ -95,7 +150,7 @@ async def search_products(
 @mcp.tool()
 async def get_product(tcin: str) -> str:
     """Fetch a single Target product by TCIN."""
-    payload = await _request("GET", f"products/{tcin}")
+    payload = await _search_request("GET", f"products/{tcin}")
     return json.dumps({"as_of": payload.get("as_of"), "product": _compact_product(payload)}, separators=(",", ":"))
 
 
@@ -150,6 +205,38 @@ async def cancel_checkout(checkout_id: str) -> str:
     """Cancel a checkout request that has not been confirmed."""
     payload = await _request("POST", f"checkouts/{checkout_id}/cancel")
     return json.dumps(_compact_checkout(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def start_browser_run(checkout_id: str, dry_run: bool = False, guest: bool = False) -> str:
+    """Start a managed Target browser run after confirming the checkout."""
+    payload = await _request(
+        "POST",
+        f"checkouts/{checkout_id}/browser-runs",
+        json={"dry_run": dry_run, "guest": guest},
+    )
+    return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def get_browser_run(run_id: str) -> str:
+    """Get the latest status of a managed Target browser run."""
+    payload = await _request("GET", f"browser-runs/{run_id}")
+    return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def submit_sign_in_code(run_id: str, code: str) -> str:
+    """Submit a user-provided one-time Target sign-in code."""
+    payload = await _request("POST", f"browser-runs/{run_id}/code", json={"code": code})
+    return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
+
+
+@mcp.tool()
+async def cancel_browser_run(run_id: str) -> str:
+    """Cancel a managed Target browser run before an order is placed."""
+    payload = await _request("POST", f"browser-runs/{run_id}/cancel")
+    return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,7 @@ class CheckoutStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.on_write = on_write
         self.lock = threading.RLock()
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.executescript(
                 """
                 create table if not exists checkouts (
@@ -69,6 +71,15 @@ class CheckoutStore:
         conn.row_factory = sqlite3.Row
         return conn
 
+    @contextmanager
+    def _connection(self):
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _changed(self) -> None:
         if self.on_write:
             self.on_write()
@@ -93,13 +104,13 @@ class CheckoutStore:
         return checkout
 
     def get(self, checkout_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             return self._decode(conn.execute("select * from checkouts where id = ?", (checkout_id,)).fetchone())
 
     def by_idempotency(self, operation: str, key: str | None) -> dict[str, Any] | None:
         if not key:
             return None
-        with self._connect() as conn:
+        with self._connection() as conn:
             row = conn.execute(
                 "select c.* from idempotency i join checkouts c on c.id = i.checkout_id "
                 "where i.operation = ? and i.key = ?",
@@ -108,7 +119,7 @@ class CheckoutStore:
             return self._decode(row)
 
     def create(self, checkout: dict[str, Any], idempotency_key: str | None = None) -> dict[str, Any]:
-        with self.lock, self._connect() as conn:
+        with self.lock, self._connection() as conn:
             if idempotency_key:
                 found = conn.execute(
                     "select c.* from idempotency i join checkouts c on c.id = i.checkout_id "
@@ -154,7 +165,7 @@ class CheckoutStore:
         idempotency_key: str | None = None,
         operation: str = "confirm",
     ) -> dict[str, Any]:
-        with self.lock, self._connect() as conn:
+        with self.lock, self._connection() as conn:
             if idempotency_key:
                 found = conn.execute(
                     "select c.* from idempotency i join checkouts c on c.id = i.checkout_id "
@@ -188,7 +199,7 @@ class CheckoutStore:
     def remember_idempotency(self, operation: str, key: str | None, checkout_id: str) -> None:
         if not key:
             return
-        with self.lock, self._connect() as conn:
+        with self.lock, self._connection() as conn:
             conn.execute(
                 "insert or ignore into idempotency (operation,key,checkout_id) values (?,?,?)",
                 (operation, key, checkout_id),
@@ -196,7 +207,7 @@ class CheckoutStore:
         self._changed()
 
     def set_approval(self, checkout_id: str, approved: bool, reason: str | None = None) -> dict[str, Any]:
-        with self.lock, self._connect() as conn:
+        with self.lock, self._connection() as conn:
             row = conn.execute("select * from checkouts where id = ?", (checkout_id,)).fetchone()
             checkout = self._decode(row)
             if checkout is None:
@@ -223,14 +234,14 @@ class CheckoutStore:
         return checkout
 
     def approvals(self) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 "select * from checkouts where status = 'needs_approval' order by created_at"
             ).fetchall()
             return [self._decode(row) for row in rows]
 
     def confirmed_total_since(self, timestamp: str, exclude_checkout_id: str | None = None) -> float:
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 "select id,payload from checkouts where status in ('placed','handoff') and confirmed_at >= ?",
                 (timestamp,),
@@ -424,6 +435,8 @@ class CheckoutService:
         spend_max_per_day: float = 500,
         final_total_tolerance_pct: float = 0.15,
         final_total_tolerance_abs: float = 10.00,
+        catalog_url: str = "",
+        catalog_fetch: Callable[..., httpx.Response] | None = None,
     ):
         self.search = search
         self.store = store
@@ -433,6 +446,8 @@ class CheckoutService:
         self.spend_max_per_day = float(spend_max_per_day)
         self.final_total_tolerance_pct = float(final_total_tolerance_pct)
         self.final_total_tolerance_abs = float(final_total_tolerance_abs)
+        self.catalog_url = catalog_url.rstrip("/")
+        self.catalog_fetch = catalog_fetch or httpx.get
 
     def create(self, body: dict[str, Any], idempotency_key: str | None = None) -> dict[str, Any]:
         cached = self.store.by_idempotency("create", idempotency_key)
@@ -452,6 +467,14 @@ class CheckoutService:
             if quantity < 1:
                 raise CheckoutError(422, "quantity must be positive")
             product = self.search.get_product(tcin)
+            if product is None and self.catalog_url:
+                try:
+                    response = self.catalog_fetch(f"{self.catalog_url}/product/{tcin}", timeout=10)
+                    if response.status_code == 200:
+                        candidate = response.json()
+                        product = candidate if isinstance(candidate, dict) else None
+                except Exception:  # noqa: BLE001
+                    product = None
             if product is None:
                 raise CheckoutError(404, f"Product {tcin} not found")
             price = _money(product.get("price"))

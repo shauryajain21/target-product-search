@@ -12,9 +12,11 @@ import modal
 
 from tps.catalog import load_records, normalize
 from tps.catalog import product_embed_text as _product_embed_text
+from tps.modal_names import modal_names
 
-APP_NAME = "target-product-search"
-VOLUME_NAME = "target-poc-data"
+MODAL_NAMES = modal_names()
+APP_NAME = MODAL_NAMES["TPS_INDEX_APP"]
+VOLUME_NAME = MODAL_NAMES["TPS_VOLUME"]
 DATA_DIR = Path("/data")
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 EMBED_DIM = 384
@@ -22,11 +24,13 @@ EMBED_DIM = 384
 cpu_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("pyarrow>=17.0", "tantivy>=0.22", "usearch>=2.16", "numpy>=1.26", "orjson>=3.10")
-    .add_local_python_source("tps")
+    .env(MODAL_NAMES)
+    .add_local_python_source("tps", "index")
 )
 gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("torch>=2.4", "transformers>=4.45", "pyarrow>=17.0", "numpy>=1.26")
+    .env(MODAL_NAMES)
     .add_local_python_source("tps")
 )
 app = modal.App(APP_NAME)

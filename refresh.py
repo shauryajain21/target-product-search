@@ -10,9 +10,11 @@ from pathlib import Path
 import modal
 
 import index as index_module
+from tps.modal_names import modal_names
 from tps.refresh import run_refresh
 
-APP_NAME = "target-product-refresh"
+MODAL_NAMES = modal_names()
+APP_NAME = MODAL_NAMES["TPS_REFRESH_APP"]
 DATA_DIR = index_module.DATA_DIR
 vol = index_module.vol
 app = modal.App(APP_NAME)
@@ -63,10 +65,11 @@ def scheduled_refresh() -> dict:
 
 
 @app.local_entrypoint()
-def main(upload: list[str] | None = None):
-    if upload:
+def main(upload: str = ""):
+    filenames = [filename.strip() for filename in upload.split(",") if filename.strip()]
+    if filenames:
         with vol.batch_upload(force=True) as batch:
-            for filename in upload:
+            for filename in filenames:
                 path = Path(filename)
                 if not path.is_file() or path.suffix.lower() not in {".json", ".jsonl", ".parquet"}:
                     raise ValueError(f"Not a supported delivery file: {filename}")

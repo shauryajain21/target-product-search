@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -34,6 +35,29 @@ LEGACY_FIELDS = (
     "image_url",
     "score",
 )
+
+_QUERY_SYNTAX = re.compile(r"[^\w\s]")
+
+
+def _plain_query_terms(query: str) -> str:
+    return " ".join(_QUERY_SYNTAX.sub(" ", query).split()).lower()
+
+
+_TITLE_QUERY_STOPWORDS = frozenset({"buy", "get", "find", "me", "a", "the", "for", "game"})
+
+
+def _title_rank(doc: dict[str, Any], query_tokens: list[str]) -> tuple[float, int]:
+    title_tokens = _plain_query_terms(str(doc.get("title") or "")).split()
+    title_token_set = set(title_tokens)
+    coverage = sum(token in title_token_set for token in query_tokens) / len(query_tokens)
+    coverage_bucket = round(coverage * 4) / 4
+    phrase_bonus = int(
+        any(
+            title_tokens[index : index + len(query_tokens)] == query_tokens
+            for index in range(len(title_tokens) - len(query_tokens) + 1)
+        )
+    )
+    return coverage_bucket, phrase_bonus
 
 
 def _rerank_text(doc: dict[str, Any]) -> str:
@@ -203,15 +227,17 @@ class ProductSearch:
         if effective_mode in {"hybrid", "vector"} and (self.vec_index is None or self.embedder is None):
             effective_mode = "bm25"
         query_text = clean or q
+        tantivy_query = _plain_query_terms(query_text)
         has_filters = any(value is not None for value in effective_filters.values())
-        fetch_k = max(k * 6, 150) if has_filters else max(k * 3, 60)
+        fetch_k = max(k * 6, 200) if has_filters else max(k * 3, 200)
         excluded_unknown_price: set[str] = set()
-        candidate_limit = 50 if rerank else fetch_k
+        candidate_limit = 200 if rerank else fetch_k
+        title_query_tokens = [token for token in tantivy_query.split() if token not in _TITLE_QUERY_STOPWORDS]
 
         bm25_ranked: list[tuple[str, float, dict[str, Any]]] = []
-        if effective_mode in {"bm25", "hybrid"}:
+        if tantivy_query and effective_mode in {"bm25", "hybrid"}:
             parsed = self.index.parse_query(
-                query_text,
+                tantivy_query,
                 default_field_names=[
                     "title",
                     "brand",
@@ -240,7 +266,12 @@ class ProductSearch:
                     excluded_unknown_price.add(doc["tcin"])
 
         vec_ranked: list[tuple[str, float, dict[str, Any]]] = []
-        if effective_mode in {"vector", "hybrid"} and self.vec_index is not None and self.embedder is not None:
+        if (
+            query_text.strip()
+            and effective_mode in {"vector", "hybrid"}
+            and self.vec_index is not None
+            and self.embedder is not None
+        ):
             vector = next(
                 self.embedder.embed([f"Represent this sentence for searching relevant passages: {query_text}"])
             ).astype(np.float32)
@@ -274,13 +305,17 @@ class ProductSearch:
                 doc["score"] = round(score, 5)
                 candidates.append(doc)
 
+        reranked = False
         if rerank and candidates:
             ranker = self._load_reranker()
             if ranker:
                 scores = ranker(query_text, [_rerank_text(doc) for doc in candidates])
                 candidates = [doc for _, doc in sorted(zip(scores, candidates, strict=True), key=lambda item: -item[0])]
+                reranked = True
         if brand_boost:
             candidates.sort(key=lambda doc: doc["brand"].casefold() != brand_boost.casefold())
+        if title_query_tokens and not reranked:
+            candidates.sort(key=lambda doc: _title_rank(doc, title_query_tokens), reverse=True)
         if effective_sort == "price_asc":
             candidates.sort(
                 key=lambda doc: (
