@@ -169,7 +169,7 @@ def test_browser_run_start_idempotency_active_guard_and_get(tmp_path):
         create_app(
             FakeSearch(),
             CheckoutStore(tmp_path / "state.db"),
-            {"API_KEYS": "agent-key"},
+            {"API_KEYS": "agent-key", "ADMIN_KEY": "admin-key"},
             browser_runner=runner,
             run_store=run_store,
         )
@@ -202,6 +202,7 @@ def test_browser_run_start_idempotency_active_guard_and_get(tmp_path):
     )
     assert start.status_code == 200
     run_id = start.json()["run_id"]
+    state = run_store.get(run_id)
     assert start.json()["as_of"] == AS_OF
     assert runner.calls == [(run_id, checkout_id, created.json()["items"], False)]
 
@@ -435,7 +436,7 @@ def test_stale_browser_run_expires_and_allows_a_new_run(tmp_path):
 def test_browser_run_routes_return_501_without_dependencies(tmp_path):
     headers = {"Authorization": "Bearer agent-key"}
     client = TestClient(create_app(FakeSearch(), CheckoutStore(tmp_path / "state.db"), {"API_KEYS": "agent-key"}))
-    response = client.get("/v1/browser-runs/missing", headers=headers)
+    response = client.get("/v1/browser-runs/00000000000000000000000000000000", headers=headers)
     assert response.status_code == 501
 
 
