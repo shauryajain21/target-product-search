@@ -57,9 +57,9 @@ def test_api_search_treats_query_syntax_as_plain_terms(tmp_path):
         ("OXO AND Steel Ladle", True),
         ("OXO OR Steel Ladle", True),
         ("OXO NOT Steel Ladle", True),
-        ("AND", False),
-        ("OR", False),
-        ("NOT", False),
+        ("AND", None),
+        ("OR", None),
+        ("NOT", None),
         ("-", False),
     )
 
@@ -71,8 +71,25 @@ def test_api_search_treats_query_syntax_as_plain_terms(tmp_path):
             results = response.json()["results"]
             if expect_ladle:
                 assert any(row["tcin"] == "1011257837" for row in results), (path, query)
-            else:
+            elif expect_ladle is False:
                 assert results == [], (path, query)
+
+
+def test_api_search_lowercases_tantivy_terms_before_parsing(tmp_path):
+    search, _ = _build(tmp_path)
+    client = TestClient(
+        create_app(
+            search,
+            CheckoutStore(tmp_path / "state.db"),
+            {"ALLOW_NO_AUTH": "1"},
+        )
+    )
+
+    for query in ("2-IN-1 vacuum", "a IN b"):
+        response = client.get("/v1/search", params={"q": query, "mode": "bm25"})
+
+        assert response.status_code == 200, query
+        assert isinstance(response.json()["results"], list)
 
 
 def test_price_parse_and_filters_apply_to_bm25_branch(tmp_path):
@@ -136,16 +153,25 @@ def test_vector_branch_applies_price_filters(tmp_path):
     extra_id = doc_ids.index("extra-priced")
 
     class Embedder:
-        def embed(self, _):
+        def __init__(self):
+            self.queries = []
+
+        def embed(self, queries):
+            self.queries.extend(queries)
             return iter([np.zeros(384, dtype=np.float32)])
 
     class VectorIndex:
         def search(self, _, __):
             return SimpleNamespace(keys=np.array([target_id, extra_id]), distances=np.array([0.1, 0.2]))
 
-    search = ProductSearch(index_dir, embedder=Embedder(), vec_index=VectorIndex())
+    embedder = Embedder()
+    search = ProductSearch(index_dir, embedder=embedder, vec_index=VectorIndex())
     result = search.search("lemonade", mode="vector", k=10, filters={"max_price": 13})
     assert [row["tcin"] for row in result["results"]] == ["extra-priced"]
+
+    query = "headphones that are not wireless"
+    search.search(query, mode="vector", k=10)
+    assert embedder.queries[-1] == f"Represent this sentence for searching relevant passages: {query}"
 
 
 def test_brand_boost_follows_rerank_and_explicit_brand_remains_a_filter(tmp_path):

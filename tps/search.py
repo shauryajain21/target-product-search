@@ -36,13 +36,11 @@ LEGACY_FIELDS = (
     "score",
 )
 
-_TANTIVY_OPERATORS = re.compile(r"\b(?:AND|OR|NOT)\b", re.IGNORECASE)
 _QUERY_SYNTAX = re.compile(r"[^\w\s]")
 
 
 def _plain_query_terms(query: str) -> str:
-    without_operators = _TANTIVY_OPERATORS.sub(" ", query)
-    return " ".join(_QUERY_SYNTAX.sub(" ", without_operators).split())
+    return " ".join(_QUERY_SYNTAX.sub(" ", query).split()).lower()
 
 
 def _rerank_text(doc: dict[str, Any]) -> str:
@@ -211,16 +209,17 @@ class ProductSearch:
         effective_mode = mode
         if effective_mode in {"hybrid", "vector"} and (self.vec_index is None or self.embedder is None):
             effective_mode = "bm25"
-        query_text = _plain_query_terms(clean or q)
+        query_text = clean or q
+        tantivy_query = _plain_query_terms(query_text)
         has_filters = any(value is not None for value in effective_filters.values())
         fetch_k = max(k * 6, 150) if has_filters else max(k * 3, 60)
         excluded_unknown_price: set[str] = set()
         candidate_limit = 50 if rerank else fetch_k
 
         bm25_ranked: list[tuple[str, float, dict[str, Any]]] = []
-        if query_text and effective_mode in {"bm25", "hybrid"}:
+        if tantivy_query and effective_mode in {"bm25", "hybrid"}:
             parsed = self.index.parse_query(
-                query_text,
+                tantivy_query,
                 default_field_names=[
                     "title",
                     "brand",
@@ -250,7 +249,7 @@ class ProductSearch:
 
         vec_ranked: list[tuple[str, float, dict[str, Any]]] = []
         if (
-            query_text
+            query_text.strip()
             and effective_mode in {"vector", "hybrid"}
             and self.vec_index is not None
             and self.embedder is not None
