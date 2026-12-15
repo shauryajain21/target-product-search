@@ -61,11 +61,14 @@ automatically; check `parsed` in the response. Explicit params override them:
 `min_price`, `max_price`, `min_rating`, `brand` (hard filter), `on_sale`, `sort`
 (`price_asc` or `rating_desc`). Without `TPS_SEARCH_URL`, product details are available
 at `GET $TPS_API_URL/v1/products/{tcin}`. Use `$TPS_API_URL` with `$TPS_API_KEY` for all
-checkout and browser-run requests regardless of the search URL.
+checkout and browser-run requests regardless of the search URL. The MCP server also
+uses `TPS_SEARCH_URL` and optional `TPS_SEARCH_KEY` for `search_products` and `get_product`.
 
-Reply with your top 1-3 picks: title, price (and the regular price if it's on sale),
-rating with review count, seller, and the product URL. Say why each fits the request.
-If nothing fits, say so. Don't stretch a near-miss into a match.
+Reply with your top 1-3 picks. Lead each pick with its price (`$X.XX`), adding
+`(was $Y.YY)` when `on_sale` is true and `reg_price` is set. When `image_url` exists,
+show the image as `![title](image_url)`. Include title, rating with review count, seller,
+and the product URL. Say why each fits the request. If nothing fits, say so. Don't stretch
+a near-miss into a match.
 
 ## 3. Checkout (only when the user asked to buy)
 

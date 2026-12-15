@@ -69,6 +69,8 @@ The local server builds a temporary BM25 index and uses the handoff checkout pro
 | `RYE_BASE_URL` | Rye API base URL; defaults to the documented staging API URL. |
 | `TPS_API_URL` | Base URL used by the MCP server and browser worker; default `http://127.0.0.1:8000`. |
 | `TPS_API_KEY` | Agent Bearer key used by the MCP server and browser worker. |
+| `TPS_SEARCH_URL` | Optional base URL used by MCP `search_products` and `get_product` instead of `TPS_API_URL`. |
+| `TPS_SEARCH_KEY` | Optional Bearer key for `TPS_SEARCH_URL`; checkout and browser-run tools continue using `TPS_API_KEY`. |
 | `TPS_ADMIN_KEY` | Administrator Bearer key used by the human-approved browser `/place` request. |
 
 The Modal serve app reads `API_KEYS` and `ADMIN_KEY` from the `target-search-keys` Modal secret.
@@ -120,12 +122,19 @@ Run `mcp_server.py` as a stdio process after starting the API. Example MCP confi
       "args": ["/path/to/target-product-search/mcp_server.py"],
       "env": {
         "TPS_API_URL": "http://127.0.0.1:8000",
-        "TPS_API_KEY": "your-agent-api-key"
+        "TPS_API_KEY": "your-agent-api-key",
+        "TPS_SEARCH_URL": "https://your-search-index",
+        "TPS_SEARCH_KEY": "your-search-index-key"
       }
     }
   }
 }
 ```
+
+`TPS_SEARCH_URL` and `TPS_SEARCH_KEY` are optional. When configured, only MCP search and
+product lookup tools use them; checkout and browser-run tools continue using
+`TPS_API_URL` and `TPS_API_KEY`. Omit `TPS_SEARCH_KEY` when the search index does not
+require authentication.
 
 The MCP tools search products, retrieve a product, create/get/confirm/cancel checkouts, and start/get/cancel browser runs or submit a sign-in code. There is no approval or Place order tool.
 
