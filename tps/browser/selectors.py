@@ -23,6 +23,14 @@ class TargetSelectors:
         ]
 
     @staticmethod
+    def health_consent_button(page):
+        consent_dialog = page.get_by_role("dialog", name=re.compile(r"health data consent", re.IGNORECASE))
+        return [
+            page.locator("#VA_HEALTH_CONSENT_BUTTON"),
+            consent_dialog.get_by_role("button", name=re.compile(r"^continue shopping$", re.IGNORECASE)),
+        ]
+
+    @staticmethod
     def signed_in_indicators(page):
         return [
             page.get_by_role("link", name=re.compile(r"^sign out$", re.IGNORECASE)),

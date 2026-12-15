@@ -183,6 +183,12 @@ class TargetCheckoutFlow:
                 return locator.first
         return None
 
+    async def _dismiss_notices(self) -> None:
+        consent_button = await self._first_visible(Selectors.health_consent_button(self.page))
+        if consent_button is not None:
+            await consent_button.click()
+            await self._log("Dismissed Target health-data notice")
+
     async def _current_sign_in_field(self) -> str | None:
         fields = (
             ("email", Selectors.email_field(self.page)),
@@ -198,6 +204,7 @@ class TargetCheckoutFlow:
     async def _account_state(self) -> str:
         deadline = self.clock() + 20
         while True:
+            await self._dismiss_notices()
             remaining = deadline - self.clock()
             await self._wait_for_captcha("signing_in", detection_timeout=min(0.5, max(0, remaining)))
             if await self._first_visible(Selectors.signed_in_indicators(self.page)) is not None:
@@ -217,6 +224,7 @@ class TargetCheckoutFlow:
         )
         deadline = self.clock() + timeout
         while True:
+            await self._dismiss_notices()
             remaining = deadline - self.clock()
             await self._wait_for_captcha("signing_in", detection_timeout=min(0.5, max(0, remaining)))
             if await self._first_visible(Selectors.signed_in_indicators(self.page)) is not None:
@@ -264,15 +272,19 @@ class TargetCheckoutFlow:
             if not self.email or not self.password:
                 await self._fail_sign_in("login form still visible")
             email_field = Selectors.email_field(self.page)
+            await self._dismiss_notices()
             await email_field.first.fill(self.email)
+            await self._dismiss_notices()
             submit = Selectors.sign_in_submit(self.page)
             if not await self._visible(submit):
                 await self._fail_sign_in("login form still visible")
+            await self._dismiss_notices()
             await submit.first.click()
             current_field = await self._wait_for_next_sign_in_field("email")
 
         if current_field == "password_choice":
             password_choice = Selectors.password_choice(self.page)
+            await self._dismiss_notices()
             await password_choice.first.click()
             current_field = await self._wait_for_next_sign_in_field("password_choice")
 
@@ -280,10 +292,13 @@ class TargetCheckoutFlow:
             if not self.password:
                 await self._fail_sign_in("login form still visible")
             password_field = Selectors.password_field(self.page)
+            await self._dismiss_notices()
             await password_field.first.fill(self.password)
+            await self._dismiss_notices()
             submit = Selectors.sign_in_submit(self.page)
             if not await self._visible(submit):
                 await self._fail_sign_in("login form still visible")
+            await self._dismiss_notices()
             await submit.first.click()
             current_field = await self._wait_for_next_sign_in_field("password")
 
@@ -300,9 +315,12 @@ class TargetCheckoutFlow:
             if not isinstance(code, str) or not code.strip():
                 await self._stop("failed", "sign_in_code", "Sign-in code was empty")
             code_field = Selectors.verification_field(self.page)
+            await self._dismiss_notices()
             await code_field.first.fill(code.strip())
+            await self._dismiss_notices()
             submit = Selectors.sign_in_submit(self.page)
             if await self._visible(submit):
+                await self._dismiss_notices()
                 await submit.first.click()
             await self._wait_for_next_sign_in_field("verification")
 

@@ -87,7 +87,14 @@ if (path === "/account") {
       };
     };
   } else if (
-    ["account-direct-password", "account-password-choice", "account-login-rejected", "account-delayed-password"].includes(scenario)
+    [
+      "account-direct-password",
+      "account-password-choice",
+      "account-login-rejected",
+      "account-delayed-password",
+      "account-health-consent",
+      "account-health-consent-fallback",
+    ].includes(scenario)
   ) {
     if (sessionStorage.getItem("account-signed-in")) {
       app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
@@ -95,6 +102,22 @@ if (path === "/account") {
       app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label>';
     } else if (!sessionStorage.getItem("account-email-submitted")) {
       app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label><button id="continue">Continue</button>';
+      if (scenario === "account-health-consent" || scenario === "account-health-consent-fallback") {
+        const consentButtonId = scenario === "account-health-consent" ? "VA_HEALTH_CONSENT_BUTTON" : "health-consent-fallback";
+        app.insertAdjacentHTML(
+          "beforeend",
+          `<div id="health-consent" role="dialog" aria-labelledby="health-consent-title" style="position:fixed;inset:0;background:#fff;z-index:9999">
+            <h2 id="health-consent-title">Health Data Consent</h2>
+            <button type="button" id="${consentButtonId}">Continue shopping</button>
+          </div>`
+        );
+        document.getElementById(consentButtonId).onclick = () => {
+          const state = readState();
+          state.health_consent_dismissed = true;
+          writeState(state);
+          document.getElementById("health-consent").remove();
+        };
+      }
       document.getElementById("continue").onclick = () => {
         sessionStorage.setItem("account-email-submitted", "1");
         if (scenario === "account-delayed-password") {
@@ -577,6 +600,17 @@ def test_target_flow_waits_for_delayed_password_field(tmp_path):
 
     assert result["status"] == "dry_run_complete"
     assert "Target sign-in step complete" in result["log"]
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+@pytest.mark.parametrize("scenario", ["account-health-consent", "account-health-consent-fallback"])
+def test_target_flow_dismisses_health_consent_before_sign_in(tmp_path, scenario):
+    result, _, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario=scenario))
+
+    assert result["status"] == "dry_run_complete"
+    assert result["log"].count("Dismissed Target health-data notice") == 1
+    assert cart["health_consent_dismissed"] is True
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
