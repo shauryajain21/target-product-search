@@ -96,9 +96,10 @@ class SearchService:
         if self.embedder is None:
             self.embedder = TextEmbedding(model_name=MODEL_NAME)
         self.vector_meta_built_at = vector_built_at
+        # Import only after ONNX Runtime; the reverse order can segfault.
         from usearch.index import Index
 
-        return Index.restore(str(vector_path), view=True)
+        return Index.restore(str(vector_path), view=False)
 
     def _load_index(self):
         from tps.search import ProductSearch

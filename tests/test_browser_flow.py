@@ -68,7 +68,9 @@ function renderCart() {
     renderCart();
   });
 }
-if (path === "/" || path === "") {
+if (path === "/verification") {
+  app.innerHTML = '<h1>Quick verification</h1><p>Press &amp; Hold to continue</p>';
+} else if (path === "/" || path === "") {
   if (scenario === "code-captcha" && !sessionStorage.getItem("code-submitted")) {
     app.innerHTML = '<h1>Sign in</h1><button id="sign-in">Sign in</button>';
     document.getElementById("sign-in").onclick = () => {
@@ -88,6 +90,9 @@ if (path === "/" || path === "") {
   }
   if (scenario === "captcha" && !sessionStorage.getItem("captcha-cleared")) {
     app.innerHTML += '<div id="challenge">Verify you are human</div>';
+  }
+  if (scenario === "captcha-frame" && !sessionStorage.getItem("captcha-cleared")) {
+    app.innerHTML += '<iframe id="challenge-frame" src="/verification"></iframe>';
   }
 } else if (product) {
   const tcin = product[1];
@@ -310,6 +315,14 @@ async def _run_flow(
                 await asyncio.sleep(0.01)
             assert state["status"] == "needs_human"
             assert state["reason"] == "sign_in_code"
+        elif scenario == "captcha-frame":
+            for _ in range(100):
+                if state.get("status") == "needs_human":
+                    break
+                await asyncio.sleep(0.01)
+            assert state["status"] == "needs_human"
+            assert state["reason"] == "captcha"
+            await page.locator("#challenge-frame").evaluate("frame => frame.remove()")
         result = await task
         cart_state = await page.evaluate('() => JSON.parse(sessionStorage.getItem("cart-state"))')
         await context.close()
@@ -419,6 +432,19 @@ def test_target_flow_captcha_waits_for_human_then_clears(tmp_path):
     result, _, _, _, _ = asyncio.run(_run_flow(tmp_path, dry_run=True, challenge=True))
     assert result["status"] == "dry_run_complete"
     assert any("Human verification cleared" in line for line in result["log"])
+
+
+def test_target_flow_detects_quick_verification_in_frame(tmp_path):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="captcha-frame")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert any("Human verification required" in line for line in result["log"])
+    assert any(write["status"] == "needs_human" and write["reason"] == "captcha" for write in writes)
+    assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
 
 
 def test_target_flow_captcha_during_sign_in_code_restores_code_state(tmp_path):

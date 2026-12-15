@@ -109,11 +109,25 @@ class TargetCheckoutFlow:
         return None
 
     async def _captcha_present(self) -> bool:
-        text = (await Selectors.body_text(self.page)).lower()
-        return any(
-            phrase in text
-            for phrase in ("captcha", "verify you're human", "verify you are human", "press & hold", "press and hold")
+        phrases = (
+            "captcha",
+            "quick verification",
+            "verify you're human",
+            "verify you are human",
+            "press & hold",
+            "press and hold",
         )
+        for frame in self.page.frames:
+            frame_url = frame.url.lower()
+            if any(marker in frame_url for marker in ("captcha", "challenge", "quick-verification")):
+                return True
+            try:
+                text = (await frame.locator("body").inner_text(timeout=500)).lower()
+            except Exception:  # noqa: BLE001
+                text = ""
+            if any(phrase in text for phrase in phrases):
+                return True
+        return False
 
     async def _wait_for_captcha(self, resume_status: str) -> None:
         if not await self._captcha_present():
