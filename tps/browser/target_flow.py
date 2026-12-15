@@ -221,25 +221,17 @@ class TargetCheckoutFlow:
     async def _save_existing_cart_items(self) -> None:
         rows = Selectors.cart_item_rows(self.page)
         initial_count = await rows.count()
-        found_cart_row = False
         for index in range(initial_count - 1, -1, -1):
             row = rows.nth(index)
             save_button = Selectors.save_for_later(row)
             if not await self._visible(save_button):
-                if await self._visible(Selectors.remove_item(row)) or await self._visible(
-                    Selectors.quantity_control(row)
-                ):
-                    found_cart_row = True
                 continue
-            found_cart_row = True
             links = Selectors.row_links(row)
             href = await links.first.get_attribute("href") if await links.count() else ""
             title = (await links.first.inner_text()).strip() if await links.count() else ""
             await save_button.first.click()
             self._saved_for_later.append({"href": href or "", "title": title})
             await self._update(saved_for_later=list(self._saved_for_later))
-        if found_cart_row and not self._saved_for_later:
-            await self._unknown_page("cart")
 
     async def _add_item(self, item: dict[str, Any]) -> None:
         tcin = str(item.get("tcin", ""))
