@@ -25,6 +25,7 @@ serve_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("fastapi>=0.115", "httpx>=0.27", "tantivy>=0.22", "usearch>=2.16", "numpy>=1.26", "fastembed>=0.4")
     .env(MODAL_NAMES)
+    .env({"TPS_CATALOG_URL": os.environ.get("TPS_CATALOG_URL", "")})
     .add_local_python_source("tps")
 )
 app = modal.App(APP_NAME)

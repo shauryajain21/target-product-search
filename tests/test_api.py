@@ -1,5 +1,6 @@
 from typing import ClassVar
 
+import httpx
 from fastapi.testclient import TestClient
 
 from tps.api import create_app
@@ -65,6 +66,41 @@ def test_versioned_auth_admin_scope_and_as_of(tmp_path):
     )
     assert approved.status_code == 200
     assert approved.json()["as_of"] == AS_OF
+
+
+def test_checkout_uses_catalog_url_from_environment(tmp_path, monkeypatch):
+    catalog_url = "https://catalog.test"
+    monkeypatch.setenv("TPS_CATALOG_URL", catalog_url)
+    requests = []
+
+    def fetch(url, timeout):
+        requests.append((url, timeout))
+        return httpx.Response(
+            200,
+            json={
+                "tcin": "1015411086",
+                "title": "WWE 2K25",
+                "url": "https://www.target.com/p/wwe-2k25",
+                "price": 24.99,
+            },
+        )
+
+    app = create_app(
+        FakeSearch(),
+        CheckoutStore(tmp_path / "state.db"),
+        {"API_KEYS": "agent-key", "catalog_fetch": fetch},
+    )
+    client = TestClient(app)
+    response = client.post(
+        "/v1/checkouts",
+        headers={"Authorization": "Bearer agent-key"},
+        json={"items": [{"tcin": "1015411086", "quantity": 1}]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["estimated_subtotal"] == 24.99
+    assert response.json()["items"][0]["unit_price"] == 24.99
+    assert requests == [(f"{catalog_url}/product/1015411086", 10)]
 
 
 def test_browser_completion_routes_require_agent_auth_and_return_checkout_fields(tmp_path):

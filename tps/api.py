@@ -85,6 +85,8 @@ def create_app(
         spend_max_per_day=setting("SPEND_MAX_PER_DAY", 500),
         final_total_tolerance_pct=setting("FINAL_TOTAL_TOLERANCE_PCT", 0.15),
         final_total_tolerance_abs=setting("FINAL_TOTAL_TOLERANCE_ABS", 10.00),
+        catalog_url=setting("TPS_CATALOG_URL", ""),
+        catalog_fetch=settings.get("catalog_fetch"),
     )
 
     api = FastAPI(title="Target Product Search")
