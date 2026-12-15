@@ -80,6 +80,11 @@ curl -s -X POST "$TPS_API_URL/v1/checkouts/<id>/browser-runs" \
   -H "Idempotency-Key: $(uuidgen)" -d '{"dry_run":false}'
 ```
 
+For a dry run that does not use the Target account session, start with
+`{"dry_run":true,"guest":true}`. Guest mode uses a fresh browser context and reads the
+cart total, falling back to the cart subtotal when no total is shown. The API rejects
+guest mode unless `dry_run` is true.
+
 The browser worker uses the account stored in a Modal secret. The agent must never open
 Target itself. Poll the returned `run_id` about every five seconds:
 
@@ -88,9 +93,13 @@ curl -s "$TPS_API_URL/v1/browser-runs/<run_id>" \
   -H "Authorization: Bearer $TPS_API_KEY"
 ```
 
-- `needs_human` with reason `captcha`: send the user the returned `live_view_url` and ask
-  them to solve the challenge in that live view. Never interact with, solve, skip, or
-  automate a CAPTCHA, "verify you're human", or "Press & hold" challenge.
+- `needs_human` with reason `sign_in_required`: immediately send the user the returned
+  `live_view_url` so they can sign in there, then keep polling every five seconds until
+  the run is terminal.
+- `needs_human` with reason `captcha`: immediately send the user the returned
+  `live_view_url` and ask them to solve the challenge there, then keep polling every five
+  seconds until the run is terminal. Never interact with, solve, skip, or automate a
+  CAPTCHA, "verify you're human", or "Press & hold" challenge.
 - `needs_human` with reason `sign_in_code`: ask the user for the one-time code and submit
   it with `POST /v1/browser-runs/<run_id>/code` using `$TPS_API_KEY`.
   ```bash
