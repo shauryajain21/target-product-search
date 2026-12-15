@@ -236,7 +236,10 @@ class TargetCheckoutFlow:
         requested_tcins = {str(item.get("tcin", "")) for item in self.items}
         rows = Selectors.cart_item_rows(self.page)
         for index in range(await rows.count()):
-            tcin = await self._row_tcin(rows.nth(index))
+            row = rows.nth(index)
+            if await self._visible(Selectors.move_to_cart(row)):
+                continue
+            tcin = await self._row_tcin(row)
             if tcin in requested_tcins:
                 self._preexisting_tcins.add(tcin)
         if self._preexisting_tcins:

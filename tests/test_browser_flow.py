@@ -183,6 +183,7 @@ async def _run_flow(
     tcin="1",
     dry_run=False,
     initial_cart=None,
+    initial_saved=None,
     final_status="handoff",
     final_reason=None,
     auto_place=False,
@@ -206,7 +207,9 @@ async def _run_flow(
         )
         human_action = {"captcha_cleared": False}
         scenario_value = json.dumps(scenario or ("captcha" if challenge else "normal"))
-        cart_value = json.dumps(json.dumps({"cart": initial_cart or [], "saved": [], "place_count": 0}))
+        cart_value = json.dumps(
+            json.dumps({"cart": initial_cart or [], "saved": initial_saved or [], "place_count": 0})
+        )
         await context.add_init_script(
             f"""if (sessionStorage.getItem("cart-state") === null) {{
               sessionStorage.setItem("cart-state", {cart_value});
@@ -386,6 +389,22 @@ def test_requested_item_left_in_cart_is_not_removed_during_restore(tmp_path):
     assert cart["place_count"] == 0
     assert place_state_at_click == []
     assert api.final_calls == []
+
+
+def test_requested_item_in_saved_for_later_does_not_block_run(tmp_path):
+    saved = [{"tcin": "1", "quantity": 1}]
+    result, api, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, initial_saved=saved)
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert result["reason"] is None
+    assert result["cart_restored"] is True
+    assert cart["cart"] == []
+    assert cart["saved"] == saved
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+    assert api.final_calls
 
 
 def test_cart_navigation_list_item_is_ignored(tmp_path):
