@@ -175,11 +175,25 @@ if (path === "/account") {
   } else if (tcin === "3") {
     app.innerHTML = "<h1>Item 3</h1><p>This order has a $35 minimum</p>";
   } else {
-    app.innerHTML = `<h1>Item ${tcin}</h1>
-      <input type="radio" id="shipping" name="fulfillment" value="shipping" checked>
-      <label for="shipping">Shipping</label>
+    const shippingOption = scenario === "implicit-shipping"
+      ? ""
+      : '<input type="radio" id="shipping" name="fulfillment" value="shipping" checked><label for="shipping">Shipping</label>';
+    const shippingSignals = scenario === "implicit-shipping"
+      ? "<p>Ship to 43230</p><p>Arrives by Wednesday</p><p>Ships free</p>"
+      : "";
+    const protectionPlan = scenario === "implicit-shipping"
+      ? '<label><input id="protection" type="checkbox"> Protection plan</label>'
+      : "";
+    app.innerHTML = `<h1>Item ${tcin}</h1><section id="buy-box">
+      ${shippingOption}${shippingSignals}
       <label>Quantity <select aria-label="Quantity">${[1,2,3,4,5].map(n => `<option value="${n}">${n}</option>`).join("")}</select></label>
-      <button id="add">Add to cart</button>`;
+      ${protectionPlan}<button id="add">Add to cart</button>
+    </section>`;
+    app.querySelector("#protection")?.addEventListener("change", () => {
+      const state = readState();
+      state.protection_ticked = app.querySelector("#protection").checked;
+      writeState(state);
+    });
     document.getElementById("add").onclick = () => {
       const state = readState();
       state.cart.push({tcin, quantity: Number(app.querySelector('[aria-label="Quantity"]').value)});
@@ -744,6 +758,20 @@ def test_target_flow_rejects_unexpected_cart_items_and_restores(tmp_path):
     assert result["cart_restored"] is True
     assert cart["cart"] == []
     assert api.final_calls == []
+
+
+def test_target_flow_accepts_buy_box_shipping_without_explicit_control(tmp_path):
+    result, api, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="implicit-shipping")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert result["cart_restored"] is True
+    assert cart["cart"] == []
+    assert cart.get("protection_ticked") is not True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+    assert api.final_calls
 
 
 @pytest.mark.parametrize(

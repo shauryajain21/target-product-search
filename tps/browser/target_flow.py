@@ -371,10 +371,13 @@ class TargetCheckoutFlow:
         if await self._visible(shipping):
             await shipping.first.click()
         else:
-            shipping = Selectors.shipping_button(self.page)
-            if not await self._visible(shipping):
-                await self._unknown_page("product")
-            await shipping.first.click()
+            shipping_button = Selectors.shipping_button(self.page)
+            if await self._visible(shipping_button):
+                await shipping_button.first.click()
+            else:
+                buy_box_text = await Selectors.buy_box_text(self.page)
+                if not re.search(r"ship to \d{5}|arrives by|ships free", buy_box_text, re.IGNORECASE):
+                    await self._unknown_page("product")
         quantity_control = Selectors.quantity_control(self.page)
         if await self._visible(quantity_control):
             await quantity_control.first.select_option(str(quantity))

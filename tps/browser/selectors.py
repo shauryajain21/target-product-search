@@ -84,6 +84,25 @@ class TargetSelectors:
     def add_to_cart(page):
         return page.get_by_role("button", name=re.compile(r"add to cart", re.IGNORECASE))
 
+    @classmethod
+    async def buy_box_text(cls, page) -> str:
+        add_button = cls.add_to_cart(page)
+        if not await add_button.count():
+            return ""
+        return await add_button.first.evaluate(
+            """button => {
+              const signal = /ship to \\d{5}|arrives by|ships free/i;
+              let node = button.parentElement;
+              while (node) {
+                const text = node.innerText || "";
+                if (signal.test(text)) return text;
+                if (node === document.body) break;
+                node = node.parentElement;
+              }
+              return "";
+            }"""
+        )
+
     @staticmethod
     def place_order(page):
         return page.get_by_role("button", name=re.compile(r"^place your order$", re.IGNORECASE))
