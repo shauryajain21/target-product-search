@@ -287,6 +287,8 @@ class TargetCheckoutFlow:
             await self._dismiss_notices()
             await submit.first.click()
             current_field = await self._wait_for_next_sign_in_field("email")
+            if current_field is None:
+                await self._fail_sign_in("no next step after email submit")
 
         if current_field == "password_choice":
             password_choice = Selectors.password_choice(self.page)
@@ -307,6 +309,8 @@ class TargetCheckoutFlow:
             await self._dismiss_notices()
             await submit.first.click()
             current_field = await self._wait_for_next_sign_in_field("password")
+            if current_field is None:
+                await self._fail_sign_in("no next step after password submit")
 
         if current_field == "verification":
             await self._log(

@@ -94,6 +94,8 @@ if (path === "/account") {
       "account-delayed-password",
       "account-health-consent",
       "account-health-consent-fallback",
+      "account-no-next-email",
+      "account-no-next-password",
     ].includes(scenario)
   ) {
     if (sessionStorage.getItem("account-signed-in")) {
@@ -120,7 +122,9 @@ if (path === "/account") {
       }
       document.getElementById("continue").onclick = () => {
         sessionStorage.setItem("account-email-submitted", "1");
-        if (scenario === "account-delayed-password") {
+        if (scenario === "account-no-next-email") {
+          app.innerHTML = "<h1>Checking your credentials</h1><div>Loading</div>";
+        } else if (scenario === "account-delayed-password") {
           app.innerHTML = '<h1>Sign in</h1><div>Loading</div>';
           setTimeout(showPassword, 150);
         } else if (scenario === "account-password-choice") {
@@ -136,7 +140,9 @@ if (path === "/account") {
       const showPassword = () => {
         app.innerHTML = '<h1>Sign in</h1><label>Password <input type="password" aria-label="Password"></label><button id="submit">Sign in</button>';
         document.getElementById("submit").onclick = () => {
-          if (scenario === "account-login-rejected") {
+          if (scenario === "account-no-next-password") {
+            app.innerHTML = "<h1>Checking your credentials</h1><div>Loading</div>";
+          } else if (scenario === "account-login-rejected") {
             sessionStorage.setItem("account-password-submitted", "1");
             app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label>';
           } else {
@@ -751,6 +757,44 @@ def test_target_flow_fails_when_account_stays_signed_out(tmp_path):
     assert "buyer@example.com" not in str(result["log"])
     assert "not-logged-to-output" not in str(result["log"])
     assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+@pytest.mark.parametrize(
+    ("scenario", "failure_message"),
+    [
+        ("account-no-next-email", "no next step after email submit"),
+        ("account-no-next-password", "no next step after password submit"),
+    ],
+)
+def test_target_flow_fails_when_submit_has_no_next_step(tmp_path, scenario, failure_message):
+    class FastClock:
+        def __init__(self):
+            self.now = 0
+
+        def __call__(self):
+            return self.now
+
+        async def sleep(self, seconds):
+            self.now += seconds
+            await asyncio.sleep(0)
+
+    clock = FastClock()
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(
+            tmp_path,
+            dry_run=True,
+            scenario=scenario,
+            clock=clock,
+            sleep=clock.sleep,
+        )
+    )
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "sign_in_failed"
+    assert failure_message in "\n".join(result["log"])
+    assert result["screenshot_path"] is not None
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
