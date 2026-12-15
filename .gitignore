@@ -6,3 +6,6 @@ __pycache__/
 .env
 .env.*
 *.db
+.venv312/
+data/
+.backup-before-tps/

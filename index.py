@@ -139,7 +139,7 @@ def build_vector_index(input_subdir: str = "parquet") -> dict[str, Any]:
     vec_files = matching_embedding_files(DATA_DIR / input_subdir, emb_dir)
     if not vec_files:
         raise RuntimeError("No embedding shards found. Run --embed first.")
-    index = Index(ndim=EMBED_DIM, metric="cos", dtype="i8", connectivity=16, expansion_add=64, expansion_search=64)
+    index = Index(ndim=EMBED_DIM, metric="cos", dtype="f16", connectivity=16, expansion_add=64, expansion_search=64)
     seen: set[int] = set()
     added = 0
     for path in vec_files:
