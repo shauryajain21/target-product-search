@@ -40,12 +40,12 @@ There is no stock data yet.
 
 ## 2. Search
 
-If `TPS_SEARCH_URL` is set, use the public search index without an API key:
+If `TPS_SEARCH_URL` is set, search that index instead (no API key needed):
 
 ```bash
-curl -s -G "$TPS_SEARCH_URL/search" \
-  --data-urlencode "q=kpop cd under \$20" --data-urlencode "k=10"
-curl -s "$TPS_SEARCH_URL/product/<tcin>"
+curl -s -G "$TPS_SEARCH_URL/v1/search" \
+  --data-urlencode "q=kpop cd under \$20" --data-urlencode k=10
+curl -s "$TPS_SEARCH_URL/v1/products/<tcin>"
 ```
 
 Otherwise, use the authenticated shopper API:
