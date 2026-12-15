@@ -64,11 +64,20 @@ at `GET $TPS_API_URL/v1/products/{tcin}`. Use `$TPS_API_URL` with `$TPS_API_KEY`
 checkout and browser-run requests regardless of the search URL. The MCP server also
 uses `TPS_SEARCH_URL` and optional `TPS_SEARCH_KEY` for `search_products` and `get_product`.
 
-Reply with your top 1-3 picks. Lead each pick with its price (`$X.XX`), adding
+Before searching, turn the request into a clean product query: drop filler such as "buy",
+"get me" or "find", and fix obvious misspellings (e.g. "mario card deulux" becomes
+"mario kart 8 deluxe"). Search with `k=20`. If the right product isn't among the results,
+try one or two rewordings (full product name, brand plus model) and merge the results.
+
+When the user names a product to buy, reply with a numbered list of up to 6 options that
+match what they asked for (editions, bundles, used/new), skipping unrelated items such as
+clothing or toys that only share a word. Lead each option with its price (`$X.XX`), adding
 `(was $Y.YY)` when `on_sale` is true and `reg_price` is set. Include title, rating with
-review count, seller, and the product URL. Don't show `image_url`: the current index
-returns the same placeholder image for every product. Say why each fits the request. If nothing fits, say so. Don't stretch
-a near-miss into a match.
+review count, seller, and the product URL. Then ask "Which one should I buy?" and start
+checkout only for the option the user picks. For a general question that isn't a buy request,
+give your top 1-3 picks in the same format and say why each fits.
+Don't show `image_url`: the current index returns the same placeholder image for every
+product. If nothing fits, say so. Don't stretch a near-miss into a match.
 
 ## 3. Checkout (only when the user asked to buy)
 
