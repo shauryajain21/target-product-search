@@ -130,12 +130,19 @@ async def _run_browser(
 
     os.environ["DISPLAY"] = ":99"
     async with async_playwright() as playwright:
-        context = await playwright.chromium.launch_persistent_context(
-            user_data_dir=str(DATA_DIR / "default"),
-            headless=False,
-            args=["--no-sandbox", "--disable-dev-shm-usage", "--window-size=1920,1080"],
-        )
+        launch_args = ["--no-sandbox", "--disable-dev-shm-usage", "--window-size=1920,1080"]
+        browser = None
+        context = None
         try:
+            if guest:
+                browser = await playwright.chromium.launch(headless=False, args=launch_args)
+                context = await browser.new_context()
+            else:
+                context = await playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(DATA_DIR / "default"),
+                    headless=False,
+                    args=launch_args,
+                )
             page = context.pages[0] if context.pages else await context.new_page()
             async with httpx.AsyncClient(timeout=30) as client:
                 flow = TargetCheckoutFlow(
@@ -151,7 +158,10 @@ async def _run_browser(
                 )
                 return await flow.run()
         finally:
-            await context.close()
+            if context is not None:
+                await context.close()
+            if browser is not None:
+                await browser.close()
 
 
 @app.function(
