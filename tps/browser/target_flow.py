@@ -235,11 +235,19 @@ class TargetCheckoutFlow:
         except Exception:  # noqa: BLE001
             await self._log("Target account page did not reach network idle")
 
-    async def _fail_sign_in(self) -> None:
+    async def _fail_sign_in(self, state: str) -> None:
+        fields = {}
         screenshot_path = await self._save_screenshot("sign_in")
         if screenshot_path:
-            await self._update(screenshot_path=screenshot_path)
-        await self._stop("failed", "sign_in_failed", "Target sign-in could not be confirmed")
+            fields["screenshot_path"] = screenshot_path
+        fields.update(await self._save_page_diagnostics("sign_in"))
+        if fields:
+            await self._update(**fields)
+        await self._stop(
+            "failed",
+            "sign_in_failed",
+            f"Target sign-in could not be confirmed: {state}",
+        )
 
     async def _sign_in(self) -> None:
         await self._log("Opening Target", status="signing_in", reason=None)
@@ -249,17 +257,17 @@ class TargetCheckoutFlow:
             await self._log("Target sign-in step complete", status="starting", reason=None)
             return
         if account_state == "unknown":
-            await self._fail_sign_in()
+            await self._fail_sign_in("unknown after 20s")
 
         current_field = await self._current_sign_in_field()
         if current_field == "email":
             if not self.email or not self.password:
-                await self._fail_sign_in()
+                await self._fail_sign_in("login form still visible")
             email_field = Selectors.email_field(self.page)
             await email_field.first.fill(self.email)
             submit = Selectors.sign_in_submit(self.page)
             if not await self._visible(submit):
-                await self._fail_sign_in()
+                await self._fail_sign_in("login form still visible")
             await submit.first.click()
             current_field = await self._wait_for_next_sign_in_field("email")
 
@@ -270,12 +278,12 @@ class TargetCheckoutFlow:
 
         if current_field == "password":
             if not self.password:
-                await self._fail_sign_in()
+                await self._fail_sign_in("login form still visible")
             password_field = Selectors.password_field(self.page)
             await password_field.first.fill(self.password)
             submit = Selectors.sign_in_submit(self.page)
             if not await self._visible(submit):
-                await self._fail_sign_in()
+                await self._fail_sign_in("login form still visible")
             await submit.first.click()
             current_field = await self._wait_for_next_sign_in_field("password")
 
@@ -301,7 +309,8 @@ class TargetCheckoutFlow:
         await self._goto_account()
         account_state = await self._account_state()
         if account_state != "signed_in":
-            await self._fail_sign_in()
+            failure_state = "login form still visible" if account_state == "signed_out" else "unknown after 20s"
+            await self._fail_sign_in(failure_state)
         await self._log("Target sign-in step complete", status="starting", reason=None)
 
     async def _save_screenshot(self, suffix: str) -> str | None:

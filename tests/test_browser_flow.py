@@ -640,6 +640,16 @@ def test_target_flow_fails_unknown_account_state_with_injected_clock(tmp_path):
     assert result["status"] == "failed"
     assert result["reason"] == "sign_in_failed"
     assert clock.now >= 20
+    assert "unknown after 20s" in "\n".join(result["log"])
+    screenshot_path = tmp_path / "run-screenshots" / "run-test-sign_in.png"
+    html_path = tmp_path / "run-screenshots" / "run-test-sign_in.html"
+    aria_path = tmp_path / "run-screenshots" / "run-test-sign_in.aria.txt"
+    assert result["screenshot_path"] == str(screenshot_path)
+    assert result["html_path"] == str(html_path)
+    assert result["aria_snapshot_path"] == str(aria_path)
+    assert screenshot_path.is_file()
+    assert "Loading account" in html_path.read_text()
+    assert "Loading account" in aria_path.read_text()
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
@@ -650,10 +660,17 @@ def test_target_flow_fails_when_account_stays_signed_out(tmp_path):
     )
 
     screenshot_path = tmp_path / "run-screenshots" / "run-test-sign_in.png"
+    html_path = tmp_path / "run-screenshots" / "run-test-sign_in.html"
+    aria_path = tmp_path / "run-screenshots" / "run-test-sign_in.aria.txt"
     assert result["status"] == "failed"
     assert result["reason"] == "sign_in_failed"
+    assert "login form still visible" in "\n".join(result["log"])
     assert result["screenshot_path"] == str(screenshot_path)
+    assert result["html_path"] == str(html_path)
+    assert result["aria_snapshot_path"] == str(aria_path)
     assert screenshot_path.is_file()
+    assert "Email or phone" in html_path.read_text()
+    assert "Email or phone" in aria_path.read_text()
     assert "buyer@example.com" not in str(result["log"])
     assert "not-logged-to-output" not in str(result["log"])
     assert result["cart_restored"] is True
