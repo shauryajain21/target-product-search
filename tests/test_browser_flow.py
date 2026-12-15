@@ -389,9 +389,7 @@ def test_requested_item_left_in_cart_is_not_removed_during_restore(tmp_path):
 
 
 def test_cart_navigation_list_item_is_ignored(tmp_path):
-    result, _, cart, _, place_state_at_click = asyncio.run(
-        _run_flow(tmp_path, dry_run=True, scenario="nav-cart-item")
-    )
+    result, _, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario="nav-cart-item"))
 
     assert result["status"] == "dry_run_complete"
     assert result["cart_restored"] is True

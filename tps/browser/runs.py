@@ -7,7 +7,6 @@ import threading
 import uuid
 from typing import Any, Protocol
 
-
 TERMINAL_RUN_STATUSES = frozenset({"placed", "dry_run_complete", "cancelled", "expired", "failed"})
 
 

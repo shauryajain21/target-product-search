@@ -276,10 +276,9 @@ def test_browser_run_code_place_and_cancel_guards(tmp_path):
         )
     )
     checkout_id = _create_handoff(client, headers)
-    idempotent_headers = {**headers, "Idempotency-Key": "run-once"}
     run_id = client.post(
         f"/v1/checkouts/{checkout_id}/browser-runs",
-        headers=idempotent_headers,
+        headers=headers,
         json={"dry_run": False},
     ).json()["run_id"]
     state = run_store.get(run_id)
@@ -379,9 +378,10 @@ def test_browser_run_refuses_checkout_after_place_was_clicked(tmp_path):
         )
     )
     checkout_id = _create_handoff(client, headers)
+    idempotent_headers = {**headers, "Idempotency-Key": "run-once"}
     run_id = client.post(
         f"/v1/checkouts/{checkout_id}/browser-runs",
-        headers=headers,
+        headers=idempotent_headers,
         json={"dry_run": False},
     ).json()["run_id"]
     state = run_store.get(run_id)
