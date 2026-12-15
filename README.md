@@ -87,11 +87,11 @@ modal deploy refresh.py
 
 ## Browser sandboxes
 
-The serve API starts one Modal browser function per checkout run. The worker drives ordinary headful Chromium under Xvfb, streams a per-run noVNC view, and persists the signed-in browser profile separately from the catalog. It saves existing cart items for later, adds only the requested items, checks Target's displayed total through the final-total API gate, and waits for an administrator's explicit `/place` command. CAPTCHA and one-time-code steps pause for a human; the worker never solves a challenge, fills address or payment forms, or clicks Place your order during a dry run.
+The serve API starts one Modal browser function per checkout run. The worker drives ordinary headful Chromium under Xvfb, streams a per-run noVNC view, and persists the signed-in browser profile separately from the catalog. On first use or after a Target session expires, the run pauses for a human to sign in through the live view; credentials are never auto-submitted. CAPTCHA and one-time-code steps also pause for a human. The worker saves existing cart items for later, adds only the requested items, checks Target's displayed total through the final-total API gate, and waits for an administrator's explicit `/place` command. It never fills address or payment forms or clicks Place your order during a dry run.
 
 Create these Modal resources before deployment:
 
-- Secret `target-account` with `TARGET_EMAIL` and `TARGET_PASSWORD`.
+- Secret `target-account` with `TARGET_EMAIL` and `TARGET_PASSWORD`; these values are used only to redact diagnostics and are never auto-submitted.
 - Secret `tps-browser-config` with `TPS_API_URL` and `TPS_API_KEY`.
 - Secret `tps-shopper-keys` with `API_KEYS` and `ADMIN_KEY` for the deployed API.
 - Volume `tps-shopper-data` for the catalog and index, separate from the existing `target-poc-data`.

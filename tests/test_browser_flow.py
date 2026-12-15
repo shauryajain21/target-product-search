@@ -96,6 +96,8 @@ if (path === "/account") {
       "account-health-consent-fallback",
       "account-no-next-email",
       "account-password-home-redirect",
+      "account-human-sign-in",
+      "account-human-sign-in-captcha",
     ].includes(scenario)
   ) {
     if (sessionStorage.getItem("account-signed-in")) {
@@ -383,6 +385,8 @@ async def _run_flow(
     scenario=None,
     clock=None,
     sleep=None,
+    human_sign_in=False,
+    captcha_during_human_sign_in=False,
 ):
     from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import async_playwright
@@ -474,7 +478,11 @@ async def _run_flow(
             sleep=sleep or asyncio.sleep,
             clock=clock or time.monotonic,
             poll_interval=0.01,
-            captcha_timeout=5 if scenario == "code-captcha" else 1,
+            captcha_timeout=60
+            if scenario == "account-human-sign-in-captcha"
+            else 5
+            if scenario == "code-captcha"
+            else 1,
             captcha_detection_timeout=0.75 if scenario == "captcha-frame-late" else 0.05,
             code_timeout=2 if scenario == "code-captcha" else 0.05,
             approval_timeout=0.1,
@@ -516,6 +524,57 @@ async def _run_flow(
                 await asyncio.sleep(0.01)
             assert state["status"] == "needs_human"
             assert state["reason"] == "sign_in_code"
+        elif human_sign_in:
+            for _ in range(300):
+                if state.get("status") == "needs_human" and state.get("reason") == "sign_in_required":
+                    break
+                await asyncio.sleep(0.01)
+            assert state["status"] == "needs_human"
+            assert state["reason"] == "sign_in_required"
+            if captcha_during_human_sign_in:
+                await page.evaluate(
+                    """() => {
+                      document.querySelector("#app").insertAdjacentHTML(
+                        "beforeend",
+                        '<div id="challenge">Verify you are human</div>'
+                      );
+                    }"""
+                )
+                for _ in range(100):
+                    if state.get("status") == "needs_human" and state.get("reason") == "captcha":
+                        break
+                    await asyncio.sleep(0.01)
+                assert state["status"] == "needs_human"
+                assert state["reason"] == "captcha"
+                await page.evaluate("document.getElementById('challenge')?.remove()")
+                for _ in range(100):
+                    if any(
+                        write.get("status") == "needs_human"
+                        and write.get("reason") == "sign_in_required"
+                        and "Human verification cleared" in write.get("log", [])
+                        for write in writes
+                    ):
+                        break
+                    await asyncio.sleep(0.01)
+                assert any(
+                    write.get("status") == "needs_human"
+                    and write.get("reason") == "sign_in_required"
+                    and "Human verification cleared" in write.get("log", [])
+                    for write in writes
+                )
+            sign_in_submissions = await page.evaluate(
+                """() => ({
+                  email: sessionStorage.getItem("account-email-submitted"),
+                  password: sessionStorage.getItem("account-password-submitted"),
+                  code: sessionStorage.getItem("code-submitted")
+                })"""
+            )
+            await page.evaluate(
+                """() => {
+                  sessionStorage.setItem("account-signed-in", "1");
+                  window.location.href = "/";
+                }"""
+            )
         elif scenario in {"captcha-frame", "captcha-frame-late", "captcha-frame-stale"}:
             for _ in range(300):
                 if state.get("status") == "needs_human":
@@ -545,6 +604,8 @@ async def _run_flow(
         if restore_only:
             result = dict(flow.state)
         cart_state = await page.evaluate('() => JSON.parse(sessionStorage.getItem("cart-state"))')
+        if human_sign_in:
+            cart_state["sign_in_submissions"] = sign_in_submissions
         await context.close()
         await browser.close()
         return result, api, cart_state, writes, place_state_at_click
@@ -610,60 +671,87 @@ def test_target_flow_dry_run_restores_cart_without_placing(tmp_path):
 
 
 @pytest.mark.parametrize("scenario", ["account-direct-password", "account-password-choice"])
-def test_target_flow_signs_in_through_account_page(tmp_path, scenario):
-    result, _, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario=scenario))
+def test_target_flow_hands_signed_out_account_to_human(tmp_path, scenario):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario=scenario, human_sign_in=True)
+    )
 
     assert result["status"] == "dry_run_complete"
     assert "Target sign-in step complete" in result["log"]
     assert "buyer@example.com" not in str(result["log"])
     assert "not-logged-to-output" not in str(result["log"])
+    assert any(write["status"] == "needs_human" and write["reason"] == "sign_in_required" for write in writes)
+    assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
     assert result["cart_restored"] is True
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
 
-def test_target_flow_waits_for_delayed_password_field(tmp_path):
-    result, _, cart, _, place_state_at_click = asyncio.run(
-        _run_flow(tmp_path, dry_run=True, scenario="account-delayed-password")
+def test_target_flow_waits_for_human_instead_of_submitting_delayed_login_fields(tmp_path):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-delayed-password", human_sign_in=True)
     )
 
     assert result["status"] == "dry_run_complete"
     assert "Target sign-in step complete" in result["log"]
+    assert any(write["status"] == "needs_human" and write["reason"] == "sign_in_required" for write in writes)
+    assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
 
 @pytest.mark.parametrize("scenario", ["account-health-consent", "account-health-consent-fallback"])
 def test_target_flow_dismisses_health_consent_before_sign_in(tmp_path, scenario):
-    result, _, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario=scenario))
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario=scenario, human_sign_in=True)
+    )
 
     assert result["status"] == "dry_run_complete"
     assert result["log"].count("Dismissed Target health-data notice") == 1
+    assert any(write["status"] == "needs_human" and write["reason"] == "sign_in_required" for write in writes)
     assert cart["health_consent_dismissed"] is True
+    assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
 
 def test_target_flow_skips_login_for_signed_in_account_page(tmp_path):
-    result, _, cart, _, place_state_at_click = asyncio.run(
+    result, _, cart, writes, place_state_at_click = asyncio.run(
         _run_flow(tmp_path, dry_run=True, scenario="account-already-signed-in")
     )
 
     assert result["status"] == "dry_run_complete"
     assert "Target sign-in step complete" in result["log"]
+    assert not any(write["status"] == "needs_human" and write["reason"] == "sign_in_required" for write in writes)
     assert result["cart_restored"] is True
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
 
 def test_target_flow_opens_exact_sign_in_control_when_no_fields_are_visible(tmp_path):
-    result, _, cart, _, place_state_at_click = asyncio.run(
-        _run_flow(tmp_path, dry_run=True, scenario="account-sign-in-button")
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-sign-in-button", human_sign_in=True)
     )
 
     assert result["status"] == "dry_run_complete"
     assert "Target sign-in step complete" in result["log"]
+    assert any(write["status"] == "needs_human" and write["reason"] == "sign_in_required" for write in writes)
     assert cart["sign_in_clicks"] == 1
+    assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_target_flow_waits_for_human_sign_in_and_verifies_the_account_page(tmp_path):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-human-sign-in", human_sign_in=True)
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert "Waiting for the user to sign in to Target in the live view" in result["log"]
+    assert "Target sign-in step complete" in result["log"]
+    assert any(write["status"] == "needs_human" and write["reason"] == "sign_in_required" for write in writes)
+    assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
@@ -741,23 +829,14 @@ def test_target_flow_fails_unknown_account_state_with_injected_clock(tmp_path):
     assert place_state_at_click == []
 
 
-def test_target_flow_fails_when_account_stays_signed_out(tmp_path):
-    result, _, cart, _, place_state_at_click = asyncio.run(
-        _run_flow(tmp_path, dry_run=True, scenario="account-login-rejected")
+def test_target_flow_does_not_auto_submit_credentials_on_signed_out_page(tmp_path):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-login-rejected", human_sign_in=True)
     )
 
-    screenshot_path = tmp_path / "run-screenshots" / "run-test-sign_in.png"
-    html_path = tmp_path / "run-screenshots" / "run-test-sign_in.html"
-    aria_path = tmp_path / "run-screenshots" / "run-test-sign_in.aria.txt"
-    assert result["status"] == "failed"
-    assert result["reason"] == "sign_in_failed"
-    assert "login form still visible" in "\n".join(result["log"])
-    assert result["screenshot_path"] == str(screenshot_path)
-    assert result["html_path"] == str(html_path)
-    assert result["aria_snapshot_path"] == str(aria_path)
-    assert screenshot_path.is_file()
-    assert "Email or phone" in html_path.read_text()
-    assert "Email or phone" in aria_path.read_text()
+    assert result["status"] == "dry_run_complete"
+    assert any(write["status"] == "needs_human" and write["reason"] == "sign_in_required" for write in writes)
+    assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
     assert "buyer@example.com" not in str(result["log"])
     assert "not-logged-to-output" not in str(result["log"])
     assert result["cart_restored"] is True
@@ -765,7 +844,7 @@ def test_target_flow_fails_when_account_stays_signed_out(tmp_path):
     assert place_state_at_click == []
 
 
-def test_target_flow_fails_when_email_submit_has_no_next_step(tmp_path):
+def test_target_flow_times_out_waiting_for_human_sign_in(tmp_path):
     class FastClock:
         def __init__(self):
             self.now = 0
@@ -789,40 +868,33 @@ def test_target_flow_fails_when_email_submit_has_no_next_step(tmp_path):
     )
 
     assert result["status"] == "failed"
-    assert result["reason"] == "sign_in_failed"
-    assert "no next step after email submit" in "\n".join(result["log"])
-    assert result["screenshot_path"] is not None
+    assert result["reason"] == "sign_in_timeout"
+    assert "user sign-in timed out" in "\n".join(result["log"])
+    assert result["screenshot_path"] == str(tmp_path / "run-screenshots" / "run-test-sign_in.png")
+    assert result["html_path"] == str(tmp_path / "run-screenshots" / "run-test-sign_in.html")
+    assert result["aria_snapshot_path"] == str(tmp_path / "run-screenshots" / "run-test-sign_in.aria.txt")
+    assert Path(result["screenshot_path"]).is_file()
+    assert Path(result["html_path"]).is_file()
+    assert Path(result["aria_snapshot_path"]).is_file()
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
 
-def test_target_flow_verifies_account_after_password_redirect_without_indicator(tmp_path):
-    class FastClock:
-        def __init__(self):
-            self.now = 0
-
-        def __call__(self):
-            return self.now
-
-        async def sleep(self, seconds):
-            self.now += seconds
-            await asyncio.sleep(0)
-
-    clock = FastClock()
-    result, _, cart, _, place_state_at_click = asyncio.run(
+def test_target_flow_verifies_account_after_human_sign_in_redirect_without_indicator(tmp_path):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
         _run_flow(
             tmp_path,
             dry_run=True,
             scenario="account-password-home-redirect",
-            clock=clock,
-            sleep=clock.sleep,
+            human_sign_in=True,
         )
     )
 
     assert result["status"] == "dry_run_complete"
-    assert "No further sign-in step after password; verifying account page" in result["log"]
+    assert "Waiting for the user to sign in to Target in the live view" in result["log"]
     assert "Target sign-in step complete" in result["log"]
-    assert cart["password_redirected"] is True
+    assert any(write["status"] == "needs_human" and write["reason"] == "sign_in_required" for write in writes)
+    assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
@@ -1083,17 +1155,29 @@ def test_restore_cart_waits_for_verification_when_cart_was_changed(tmp_path):
     assert place_state_at_click == []
 
 
-def test_target_flow_captcha_during_sign_in_code_restores_code_state(tmp_path):
-    result, _, _, writes, _ = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario="code-captcha"))
+def test_target_flow_captcha_during_human_sign_in_restores_sign_in_reason(tmp_path):
+    result, _, cart, writes, place_state_at_click = asyncio.run(
+        _run_flow(
+            tmp_path,
+            dry_run=True,
+            scenario="account-human-sign-in-captcha",
+            human_sign_in=True,
+            captcha_during_human_sign_in=True,
+        )
+    )
 
     assert result["status"] == "dry_run_complete"
     assert result["reason"] is None
+    assert any(write["status"] == "needs_human" and write["reason"] == "captcha" for write in writes)
     assert any(
         write["status"] == "needs_human"
-        and write["reason"] == "sign_in_code"
+        and write["reason"] == "sign_in_required"
         and any("Human verification cleared" in line for line in write["log"])
         for write in writes
     )
+    assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
 
 
 def test_target_flow_rejects_unexpected_cart_items_and_restores(tmp_path):

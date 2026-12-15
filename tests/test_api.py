@@ -262,6 +262,41 @@ def test_browser_run_start_idempotency_active_guard_and_get(tmp_path):
     assert run_store.get(run_id)["live_view_url"] == "https://live-view.example"
 
 
+def test_browser_run_returns_live_view_for_sign_in_handoff(tmp_path):
+    runner = MemoryBrowserRunner()
+    run_store = MemoryRunStore()
+    headers = {"Authorization": "Bearer agent-key"}
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            CheckoutStore(tmp_path / "state.db"),
+            {"API_KEYS": "agent-key", "ADMIN_KEY": "admin-key"},
+            browser_runner=runner,
+            run_store=run_store,
+        )
+    )
+    checkout_id = _create_handoff(client, headers)
+    run_id = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": True},
+    ).json()["run_id"]
+    state = run_store.get(run_id)
+    state.update(
+        status="needs_human",
+        reason="sign_in_required",
+        live_view_url="https://live-view.example",
+    )
+    run_store.put(run_id, state)
+
+    response = client.get(f"/v1/browser-runs/{run_id}", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "needs_human"
+    assert response.json()["reason"] == "sign_in_required"
+    assert response.json()["live_view_url"] == "https://live-view.example"
+
+
 def test_browser_run_code_place_and_cancel_guards(tmp_path):
     runner = MemoryBrowserRunner()
     run_store = MemoryRunStore()

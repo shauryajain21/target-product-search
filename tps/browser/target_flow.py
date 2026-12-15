@@ -145,22 +145,27 @@ class TargetCheckoutFlow:
         resume_status: str,
         *,
         detection_timeout: float | None = None,
+        deadline: float | None = None,
         waiting_message: str = "Human verification required; waiting for the challenge to clear",
     ) -> None:
         detection_window = self.captcha_detection_timeout if detection_timeout is None else detection_timeout
-        deadline = self.clock() + detection_window
+        detection_deadline = self.clock() + detection_window
+        if deadline is not None:
+            detection_deadline = min(detection_deadline, deadline)
         while True:
             if await self._captcha_present():
                 break
-            remaining = deadline - self.clock()
+            remaining = detection_deadline - self.clock()
             if remaining <= 0:
                 return
             await self.sleep(min(0.25, remaining))
         resume_status = self.state.get("status", resume_status)
         resume_reason = self.state.get("reason")
         await self._log(waiting_message, status="needs_human", reason="captcha")
-        deadline = self.clock() + self.captcha_timeout
-        while self.clock() < deadline:
+        captcha_deadline = self.clock() + self.captcha_timeout
+        if deadline is not None:
+            captcha_deadline = min(captcha_deadline, deadline)
+        while self.clock() < captcha_deadline:
             for command in await self._commands():
                 if command.get("type") == "cancel":
                     await self._stop("cancelled", "cancelled", "Cancellation requested")
@@ -171,7 +176,9 @@ class TargetCheckoutFlow:
                     reason=resume_reason,
                 )
                 return
-            await self.sleep(min(self.poll_interval, max(0, deadline - self.clock())))
+            await self.sleep(min(self.poll_interval, max(0, captcha_deadline - self.clock())))
+        if deadline is not None and self.clock() >= deadline:
+            await self._fail_sign_in("user sign-in timed out", reason="sign_in_timeout")
         await self._stop("failed", "timeout", "Human verification timed out")
 
     async def _visible(self, locator) -> bool:
@@ -249,7 +256,7 @@ class TargetCheckoutFlow:
         except Exception:  # noqa: BLE001
             await self._log("Target account page did not reach network idle")
 
-    async def _fail_sign_in(self, state: str) -> None:
+    async def _fail_sign_in(self, state: str, *, reason: str = "sign_in_failed") -> None:
         fields = {}
         screenshot_path = await self._save_screenshot("sign_in")
         if screenshot_path:
@@ -259,9 +266,42 @@ class TargetCheckoutFlow:
             await self._update(**fields)
         await self._stop(
             "failed",
-            "sign_in_failed",
+            reason,
             f"Target sign-in could not be confirmed: {state}",
         )
+
+    async def _wait_for_human_sign_in(self) -> None:
+        deadline = self.clock() + self.captcha_timeout
+        await self._log(
+            "Waiting for the user to sign in to Target in the live view",
+            status="needs_human",
+            reason="sign_in_required",
+        )
+        while self.clock() < deadline:
+            iteration_started = self.clock()
+            for command in await self._commands():
+                if command.get("type") == "cancel":
+                    await self._stop("cancelled", "cancelled", "Cancellation requested")
+            await self._dismiss_notices()
+            remaining = deadline - self.clock()
+            await self._wait_for_captcha(
+                "needs_human",
+                detection_timeout=min(0.5, max(0, remaining)),
+                deadline=deadline,
+            )
+            if self.clock() >= deadline:
+                break
+            if await self._current_sign_in_field() is None:
+                signed_in = await self._first_visible(Selectors.signed_in_indicators(self.page))
+                if signed_in is not None or "/login" not in self.page.url.lower():
+                    return
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                break
+            sleep_for = max(0, 5 - (self.clock() - iteration_started))
+            if sleep_for:
+                await self.sleep(min(sleep_for, remaining))
+        await self._fail_sign_in("user sign-in timed out", reason="sign_in_timeout")
 
     async def _sign_in(self) -> None:
         await self._log("Opening Target", status="signing_in", reason=None)
@@ -272,68 +312,7 @@ class TargetCheckoutFlow:
             return
         if account_state == "unknown":
             await self._fail_sign_in("unknown after 20s")
-
-        current_field = await self._current_sign_in_field()
-        if current_field == "email":
-            if not self.email or not self.password:
-                await self._fail_sign_in("login form still visible")
-            email_field = Selectors.email_field(self.page)
-            await self._dismiss_notices()
-            await email_field.first.fill(self.email)
-            await self._dismiss_notices()
-            submit = Selectors.sign_in_submit(self.page)
-            if not await self._visible(submit):
-                await self._fail_sign_in("login form still visible")
-            await self._dismiss_notices()
-            await submit.first.click()
-            current_field = await self._wait_for_next_sign_in_field("email")
-            if current_field is None:
-                await self._fail_sign_in("no next step after email submit")
-
-        if current_field == "password_choice":
-            password_choice = Selectors.password_choice(self.page)
-            await self._dismiss_notices()
-            await password_choice.first.click()
-            current_field = await self._wait_for_next_sign_in_field("password_choice")
-
-        if current_field == "password":
-            if not self.password:
-                await self._fail_sign_in("login form still visible")
-            password_field = Selectors.password_field(self.page)
-            await self._dismiss_notices()
-            await password_field.first.fill(self.password)
-            await self._dismiss_notices()
-            submit = Selectors.sign_in_submit(self.page)
-            if not await self._visible(submit):
-                await self._fail_sign_in("login form still visible")
-            await self._dismiss_notices()
-            await submit.first.click()
-            current_field = await self._wait_for_next_sign_in_field("password")
-            if current_field is None:
-                await self._log("No further sign-in step after password; verifying account page")
-
-        if current_field == "verification":
-            await self._log(
-                "Waiting for the requested one-time sign-in code",
-                status="needs_human",
-                reason="sign_in_code",
-            )
-            command = await self._wait_for_command("code", self.code_timeout)
-            if command is None:
-                await self._stop("failed", "timeout", "Sign-in code timed out")
-            code = command.get("code")
-            if not isinstance(code, str) or not code.strip():
-                await self._stop("failed", "sign_in_code", "Sign-in code was empty")
-            code_field = Selectors.verification_field(self.page)
-            await self._dismiss_notices()
-            await code_field.first.fill(code.strip())
-            await self._dismiss_notices()
-            submit = Selectors.sign_in_submit(self.page)
-            if await self._visible(submit):
-                await self._dismiss_notices()
-                await submit.first.click()
-            await self._wait_for_next_sign_in_field("verification")
-
+        await self._wait_for_human_sign_in()
         await self._goto_account()
         account_state = await self._account_state()
         if account_state != "signed_in":
