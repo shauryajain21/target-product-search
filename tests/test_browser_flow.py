@@ -109,14 +109,22 @@ if (path === "/" || path === "") {
 
 
 class FakeApi:
-    def __init__(self, final_status="handoff", final_reason=None):
+    def __init__(self, final_status="handoff", final_reason=None, change_total=False, page=None):
         self.final_status = final_status
         self.final_reason = final_reason
+        self.change_total = change_total
+        self.page = page
         self.final_calls = []
         self.complete_calls = []
 
     async def record_final_total(self, checkout_id, total, idempotency_key):
         self.final_calls.append((checkout_id, total, idempotency_key))
+        if self.change_total:
+            await self.page.evaluate(
+                """() => {
+                  document.querySelector("#order-total").textContent = "Order total $11.25";
+                }"""
+            )
         return {"status": self.final_status, "reason": self.final_reason}
 
     async def complete(self, checkout_id, order_id, total, idempotency_key):
@@ -210,7 +218,7 @@ async def _run_flow(
                 )
             return result
 
-        api = FakeApi(final_status, final_reason)
+        api = FakeApi(final_status, final_reason, change_total=scenario == "total-changes", page=page)
         flow = TargetCheckoutFlow(
             page,
             state_writer,
@@ -259,6 +267,22 @@ def test_target_flow_places_once_after_approval(tmp_path):
     assert api.final_calls == [("checkout-test", 10.8, "run-test-final")]
     assert api.complete_calls == [("checkout-test", "123-4567890-1234567", 10.8, "run-test-complete")]
     assert any(write["place_clicked"] for write in writes)
+
+
+def test_target_flow_rechecks_total_before_placing(tmp_path):
+    result, api, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, auto_place=True, scenario="total-changes")
+    )
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "total_changed"
+    assert result["place_clicked"] is False
+    assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+    assert "$10.80" in "\n".join(result["log"])
+    assert "$11.25" in "\n".join(result["log"])
+    assert api.complete_calls == []
 
 
 def test_target_flow_dry_run_restores_cart_without_placing(tmp_path):
