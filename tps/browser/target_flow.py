@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from .selectors import TargetSelectors as Selectors
 
@@ -222,15 +223,34 @@ class TargetCheckoutFlow:
             await self._wait_for_captcha("signing_in")
         await self._log("Target sign-in step complete", status="starting", reason=None)
 
-    async def _unknown_page(self, step: str) -> None:
+    async def _save_screenshot(self, suffix: str) -> str | None:
         screenshot_dir = self.profile_dir / "run-screenshots"
-        screenshot_dir.mkdir(parents=True, exist_ok=True)
-        screenshot = screenshot_dir / f"{self.state['run_id']}-{step}.png"
+        screenshot = screenshot_dir / f"{self.state['run_id']}-{suffix}.png"
         try:
+            screenshot_dir.mkdir(parents=True, exist_ok=True)
             await self.page.screenshot(path=str(screenshot), full_page=True)
-            path = str(screenshot)
         except Exception:  # noqa: BLE001
-            path = None
+            return None
+        return str(screenshot)
+
+    def _page_url_without_query(self) -> str:
+        try:
+            parsed = urlsplit(str(self.page.url))
+            page_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+        except Exception:  # noqa: BLE001
+            return "unavailable"
+        if self.password:
+            page_url = page_url.replace(self.password, "[REDACTED]")
+        return page_url
+
+    def _safe_exception_message(self, error: Exception) -> str:
+        message = str(error)
+        if self.password:
+            message = message.replace(self.password, "[REDACTED]")
+        return " ".join(message.split())[:300]
+
+    async def _unknown_page(self, step: str) -> None:
+        path = await self._save_screenshot(step)
         if path:
             await self._update(screenshot_path=path)
         await self._stop(
@@ -550,11 +570,15 @@ class TargetCheckoutFlow:
             await self._run_steps()
         except _FlowStop:
             pass
-        except Exception:  # noqa: BLE001
+        except Exception as error:  # noqa: BLE001
+            screenshot_path = await self._save_screenshot("error")
+            fields = {"status": "failed", "reason": "page_changed"}
+            if screenshot_path:
+                fields["screenshot_path"] = screenshot_path
             await self._log(
-                "Browser flow stopped after an unexpected page or worker error",
-                status="failed",
-                reason="page_changed",
+                f"Browser flow stopped after {type(error).__name__}: "
+                f"{self._safe_exception_message(error)}; page={self._page_url_without_query()}",
+                **fields,
             )
         finally:
             if self.state.get("status") != "placed" and not self.state.get("cart_restored"):

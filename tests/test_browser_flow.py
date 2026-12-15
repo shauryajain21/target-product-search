@@ -417,6 +417,51 @@ def test_target_flow_dry_run_restores_cart_without_placing(tmp_path):
     assert api.complete_calls == []
 
 
+def test_target_flow_logs_timeout_details_and_saves_error_screenshot(tmp_path):
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    password = "not-logged-to-output"
+
+    class TimeoutPage:
+        url = "https://www.target.com/signin?session=hidden"
+
+        async def goto(self, *args, **kwargs):
+            raise PlaywrightTimeoutError(f"Navigation timed out for {password}: {'x' * 400}")
+
+        async def screenshot(self, *, path, full_page):
+            assert full_page is True
+            Path(path).write_bytes(b"fixture screenshot")
+
+    writes = []
+    flow = TargetCheckoutFlow(
+        TimeoutPage(),
+        writes.append,
+        list,
+        None,
+        _initial_state(),
+        [],
+        "buyer@example.com",
+        password,
+        tmp_path,
+    )
+
+    result = asyncio.run(flow.run())
+
+    screenshot_path = tmp_path / "run-screenshots" / "run-test-error.png"
+    error_log = next(line for line in result["log"] if "TimeoutError:" in line)
+    summary = error_log.split("TimeoutError: ", 1)[1].split("; page=", 1)[0]
+    assert result["status"] == "failed"
+    assert result["reason"] == "page_changed"
+    assert "TimeoutError" in error_log
+    assert "[REDACTED]" in error_log
+    assert password not in error_log
+    assert len(summary) == 300
+    assert "https://www.target.com/signin" in error_log
+    assert "session=hidden" not in error_log
+    assert result["screenshot_path"] == str(screenshot_path)
+    assert screenshot_path.read_bytes() == b"fixture screenshot"
+
+
 def test_requested_item_left_in_cart_is_not_removed_during_restore(tmp_path):
     existing = [{"tcin": "1", "quantity": 1}]
     result, api, cart, _, place_state_at_click = asyncio.run(
