@@ -40,12 +40,13 @@ There is no stock data yet.
 
 ## 2. Search
 
-If `TPS_SEARCH_URL` is set, search that index instead (no API key needed):
+If `TPS_SEARCH_URL` is set, search that index instead. Send `TPS_SEARCH_KEY` if that
+index has keys configured (an index without keys ignores the header):
 
 ```bash
-curl -s -G "$TPS_SEARCH_URL/v1/search" \
+curl -s -G "$TPS_SEARCH_URL/v1/search" -H "Authorization: Bearer $TPS_SEARCH_KEY" \
   --data-urlencode "q=kpop cd under \$20" --data-urlencode k=10
-curl -s "$TPS_SEARCH_URL/v1/products/<tcin>"
+curl -s "$TPS_SEARCH_URL/v1/products/<tcin>" -H "Authorization: Bearer $TPS_SEARCH_KEY"
 ```
 
 Otherwise, use the authenticated shopper API:
