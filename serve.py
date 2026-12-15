@@ -77,8 +77,6 @@ class SearchService:
         self._load_index()
 
     def _load_vector_index(self):
-        from usearch.index import Index
-
         index_dir = DATA_DIR / "index"
         vector_path = index_dir / "products.usearch"
         vector_meta_path = index_dir / "vector_meta.json"
@@ -98,6 +96,8 @@ class SearchService:
         if self.embedder is None:
             self.embedder = TextEmbedding(model_name=MODEL_NAME)
         self.vector_meta_built_at = vector_built_at
+        from usearch.index import Index
+
         return Index.restore(str(vector_path), view=True)
 
     def _load_index(self):
