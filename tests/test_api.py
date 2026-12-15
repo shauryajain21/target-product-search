@@ -204,7 +204,7 @@ def test_browser_run_start_idempotency_active_guard_and_get(tmp_path):
     run_id = start.json()["run_id"]
     state = run_store.get(run_id)
     assert start.json()["as_of"] == AS_OF
-    assert runner.calls == [(run_id, checkout_id, created.json()["items"], False)]
+    assert runner.calls == [(run_id, checkout_id, created.json()["items"], False, False)]
 
     replay = client.post(
         f"/v1/checkouts/{checkout_id}/browser-runs",
@@ -260,6 +260,45 @@ def test_browser_run_start_idempotency_active_guard_and_get(tmp_path):
     hidden_live_view = client.get(f"/v1/browser-runs/{run_id}", headers=headers)
     assert hidden_live_view.json()["live_view_url"] is None
     assert run_store.get(run_id)["live_view_url"] == "https://live-view.example"
+
+
+def test_guest_browser_run_is_dry_run_only_and_propagates_guest(tmp_path):
+    runner = MemoryBrowserRunner()
+    run_store = MemoryRunStore()
+    headers = {"Authorization": "Bearer agent-key"}
+    client = TestClient(
+        create_app(
+            FakeSearch(),
+            CheckoutStore(tmp_path / "state.db"),
+            {"API_KEYS": "agent-key"},
+            browser_runner=runner,
+            run_store=run_store,
+        )
+    )
+    checkout_id = _create_handoff(client, headers)
+
+    rejected = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": False, "guest": True},
+    )
+
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"] == "Guest mode is dry-run only"
+    assert runner.calls == []
+
+    started = client.post(
+        f"/v1/checkouts/{checkout_id}/browser-runs",
+        headers=headers,
+        json={"dry_run": True, "guest": True},
+    )
+
+    assert started.status_code == 200
+    run_id = started.json()["run_id"]
+    assert started.json()["guest"] is True
+    assert run_store.get(run_id)["guest"] is True
+    assert runner.calls[0][0:2] == (run_id, checkout_id)
+    assert runner.calls[0][3:] == (True, True)
 
 
 def test_browser_run_returns_live_view_for_sign_in_handoff(tmp_path):

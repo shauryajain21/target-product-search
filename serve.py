@@ -36,8 +36,8 @@ class ModalBrowserRunner:
     def __init__(self, function):
         self.function = function
 
-    def start(self, run_id: str, checkout_id: str, items: list[dict], dry_run: bool) -> None:
-        self.function.spawn(run_id, checkout_id, items, dry_run)
+    def start(self, run_id: str, checkout_id: str, items: list[dict], dry_run: bool, guest: bool = False) -> None:
+        self.function.spawn(run_id, checkout_id, items, dry_run, guest=guest)
 
 
 class ModalRunStore:

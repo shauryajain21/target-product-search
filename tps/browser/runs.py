@@ -15,7 +15,7 @@ def is_terminal_status(status: str | None) -> bool:
 
 
 class BrowserRunner(Protocol):
-    def start(self, run_id: str, checkout_id: str, items: list[dict], dry_run: bool) -> None: ...
+    def start(self, run_id: str, checkout_id: str, items: list[dict], dry_run: bool, guest: bool = False) -> None: ...
 
 
 class RunStore(Protocol):
@@ -53,7 +53,7 @@ class MemoryRunStore:
 
 class MemoryBrowserRunner:
     def __init__(self):
-        self.calls: list[tuple[str, str, list[dict], bool]] = []
+        self.calls: list[tuple[str, str, list[dict], bool, bool]] = []
 
-    def start(self, run_id: str, checkout_id: str, items: list[dict], dry_run: bool) -> None:
-        self.calls.append((run_id, checkout_id, copy.deepcopy(items), dry_run))
+    def start(self, run_id: str, checkout_id: str, items: list[dict], dry_run: bool, guest: bool = False) -> None:
+        self.calls.append((run_id, checkout_id, copy.deepcopy(items), dry_run, guest))

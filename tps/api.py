@@ -23,6 +23,7 @@ from .search import LEGACY_FIELDS
 
 class BrowserRunRequest(BaseModel):
     dry_run: bool = False
+    guest: bool = False
 
 
 class BrowserCodeRequest(BaseModel):
@@ -350,6 +351,8 @@ def create_app(
         _: str | None = Depends(agent_auth),
     ):
         browser_runs_required()
+        if payload.guest and not payload.dry_run:
+            raise HTTPException(422, "Guest mode is dry-run only")
         with browser_run_lock:
             active_slot = f"browser-active:{checkout_id}"
             active_id = run_store.get(active_slot)
@@ -383,6 +386,7 @@ def create_app(
                 "run_id": run_id,
                 "checkout_id": checkout_id,
                 "dry_run": payload.dry_run,
+                "guest": payload.guest,
                 "status": "starting",
                 "reason": None,
                 "live_view_url": None,
@@ -400,7 +404,13 @@ def create_app(
             if idempotency_slot:
                 run_store.put(idempotency_slot, run_id)
             try:
-                browser_runner.start(run_id, checkout_id, checkout.get("items", []), payload.dry_run)
+                browser_runner.start(
+                    run_id,
+                    checkout_id,
+                    checkout.get("items", []),
+                    payload.dry_run,
+                    guest=payload.guest,
+                )
             except Exception:  # noqa: BLE001
                 state.update(status="failed", reason="worker_start_failed")
                 state["log"] = ["Browser worker could not be started"]

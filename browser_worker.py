@@ -91,6 +91,7 @@ async def _run_browser(
     checkout_id: str,
     items: list[dict[str, Any]],
     dry_run: bool,
+    guest: bool,
     live_view_url: str,
     email: str,
     password: str,
@@ -103,6 +104,7 @@ async def _run_browser(
         "run_id": run_id,
         "checkout_id": checkout_id,
         "dry_run": dry_run,
+        "guest": guest,
         "status": "starting",
         "reason": None,
         "live_view_url": live_view_url,
@@ -115,6 +117,7 @@ async def _run_browser(
         "updated_at": _now(),
         "log": [],
     }
+    state["guest"] = guest
     if state.get("place_clicked"):
         state.update(status="failed", reason="place_already_clicked")
         _write_state(run_id, state)
@@ -161,7 +164,7 @@ async def _run_browser(
     timeout=3600,
     max_containers=1,
 )
-def run_checkout(run_id: str, checkout_id: str, items: list[dict], dry_run: bool) -> None:
+def run_checkout(run_id: str, checkout_id: str, items: list[dict], dry_run: bool, guest: bool = False) -> None:
     existing_state = RUNS.get(run_id) or {}
     if is_terminal_status(existing_state.get("status")):
         return
@@ -218,6 +221,7 @@ def run_checkout(run_id: str, checkout_id: str, items: list[dict], dry_run: bool
                     checkout_id,
                     items,
                     dry_run,
+                    guest,
                     live_view_url,
                     os.environ.get("TARGET_EMAIL", ""),
                     os.environ.get("TARGET_PASSWORD", ""),

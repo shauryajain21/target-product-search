@@ -134,7 +134,7 @@ def test_browser_run_tools_call_authenticated_routes_without_place_tool(monkeypa
     monkeypatch.setenv("TPS_API_URL", "http://search.test")
     monkeypatch.setenv("TPS_API_KEY", "agent-key")
     monkeypatch.setattr(mcp_server, "_transport", httpx.MockTransport(handle))
-    started = json.loads(asyncio.run(mcp_server.start_browser_run("checkout-1", dry_run=True)))
+    started = json.loads(asyncio.run(mcp_server.start_browser_run("checkout-1", dry_run=True, guest=True)))
     fetched = json.loads(asyncio.run(mcp_server.get_browser_run("run-1")))
     coded = json.loads(asyncio.run(mcp_server.submit_sign_in_code("run-1", "123456")))
     cancelled = json.loads(asyncio.run(mcp_server.cancel_browser_run("run-1")))
@@ -146,7 +146,7 @@ def test_browser_run_tools_call_authenticated_routes_without_place_tool(monkeypa
         "/v1/browser-runs/run-1/cancel",
     ]
     assert all(request.headers["authorization"] == "Bearer agent-key" for request in requests)
-    assert json.loads(requests[0].content) == {"dry_run": True}
+    assert json.loads(requests[0].content) == {"dry_run": True, "guest": True}
     assert json.loads(requests[2].content) == {"code": "123456"}
     assert started["status"] == "starting"
     assert fetched["status"] == "awaiting_approval"

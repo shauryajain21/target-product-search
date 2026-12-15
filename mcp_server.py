@@ -69,6 +69,7 @@ def _compact_browser_run(run: dict[str, Any]) -> dict[str, Any]:
         "run_id",
         "checkout_id",
         "dry_run",
+        "guest",
         "status",
         "reason",
         "live_view_url",
@@ -174,12 +175,12 @@ async def cancel_checkout(checkout_id: str) -> str:
 
 
 @mcp.tool()
-async def start_browser_run(checkout_id: str, dry_run: bool = False) -> str:
+async def start_browser_run(checkout_id: str, dry_run: bool = False, guest: bool = False) -> str:
     """Start a managed Target browser run after confirming the checkout."""
     payload = await _request(
         "POST",
         f"checkouts/{checkout_id}/browser-runs",
-        json={"dry_run": dry_run},
+        json={"dry_run": dry_run, "guest": guest},
     )
     return json.dumps(_compact_browser_run(payload), separators=(",", ":"))
 
