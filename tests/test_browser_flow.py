@@ -203,7 +203,12 @@ if (path === "/account") {
   } else if (tcin === "3") {
     app.innerHTML = "<h1>Item 3</h1><p>This order has a $35 minimum</p>";
   } else {
-    const shippingOption = scenario === "implicit-shipping"
+    const shippingControlAbsent = [
+      "implicit-shipping",
+      "remote-shipping-signal",
+      "remote-shipping-signal-deep",
+    ].includes(scenario);
+    const shippingOption = shippingControlAbsent
       ? ""
       : '<input type="radio" id="shipping" name="fulfillment" value="shipping" checked><label for="shipping">Shipping</label>';
     const shippingSignals = scenario === "implicit-shipping"
@@ -212,11 +217,18 @@ if (path === "/account") {
     const protectionPlan = scenario === "implicit-shipping"
       ? '<label><input id="protection" type="checkbox"> Protection plan</label>'
       : "";
-    app.innerHTML = `<h1>Item ${tcin}</h1><section id="buy-box">
+    const wrapperOpen = scenario === "remote-shipping-signal-deep" ? "<div>".repeat(6) : "";
+    const wrapperClose = scenario === "remote-shipping-signal-deep" ? "</div>".repeat(6) : "";
+    app.innerHTML = `${wrapperOpen}<h1>Item ${tcin}</h1><section id="buy-box">
       ${shippingOption}${shippingSignals}
       <label>Quantity <select aria-label="Quantity">${[1,2,3,4,5].map(n => `<option value="${n}">${n}</option>`).join("")}</select></label>
       ${protectionPlan}<button id="add">Add to cart</button>
-    </section>`;
+    </section>${wrapperClose}`;
+    if (scenario === "remote-shipping-signal") {
+      app.insertAdjacentHTML("beforeend", `<p>${"x".repeat(3001)} Other product ships free</p>`);
+    } else if (scenario === "remote-shipping-signal-deep") {
+      app.insertAdjacentHTML("beforeend", "<p>Other product ships free</p>");
+    }
     app.querySelector("#protection")?.addEventListener("change", () => {
       const state = readState();
       state.protection_ticked = app.querySelector("#protection").checked;
@@ -969,6 +981,21 @@ def test_target_flow_accepts_buy_box_shipping_without_explicit_control(tmp_path)
     assert cart["place_count"] == 0
     assert place_state_at_click == []
     assert api.final_calls
+
+
+@pytest.mark.parametrize("scenario", ["remote-shipping-signal", "remote-shipping-signal-deep"])
+def test_target_flow_ignores_shipping_text_outside_buy_box(tmp_path, scenario):
+    result, api, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario=scenario)
+    )
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "page_changed"
+    assert result["cart_restored"] is True
+    assert cart["cart"] == []
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+    assert api.final_calls == []
 
 
 @pytest.mark.parametrize(

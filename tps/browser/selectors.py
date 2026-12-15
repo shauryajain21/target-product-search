@@ -100,14 +100,14 @@ class TargetSelectors:
             return ""
         return await add_button.first.evaluate(
             """button => {
-              const signal = /ship to \\d{5}|arrives by|ships free/i;
-              let node = button.parentElement;
-              while (node) {
-                const text = node.innerText || "";
-                if (signal.test(text)) return text;
-                if (node === document.body) break;
-                node = node.parentElement;
-              }
+      const signal = /ship to \\d{5}|arrives by|ships free/i;
+      let node = button.parentElement;
+      for (let level = 0; node && level < 6; level++) {
+        const text = node.innerText || "";
+        if (text.length <= 3000 && signal.test(text)) return text;
+        if (node === document.body) break;
+        node = node.parentElement;
+      }
               return "";
             }"""
         )
