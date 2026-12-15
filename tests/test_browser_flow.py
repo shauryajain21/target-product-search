@@ -91,9 +91,10 @@ if (path === "/verification" || path === "/captcha-challenge") {
   if (scenario === "captcha" && !sessionStorage.getItem("captcha-cleared")) {
     app.innerHTML += '<div id="challenge">Verify you are human</div>';
   }
-  if (["captcha-frame", "captcha-frame-late"].includes(scenario) && !sessionStorage.getItem("captcha-cleared")) {
+  if (["captcha-frame", "captcha-frame-late", "captcha-frame-stale"].includes(scenario) && !sessionStorage.getItem("captcha-cleared")) {
     const attachChallenge = () => {
-      app.innerHTML += '<iframe id="challenge-frame" src="/verification"></iframe>';
+      const source = scenario === "captcha-frame-stale" ? "/captcha-challenge" : "/verification";
+      app.innerHTML += `<iframe id="challenge-frame" src="${source}"></iframe>`;
     };
     if (scenario === "captcha-frame-late") {
       setTimeout(attachChallenge, 300);
@@ -339,14 +340,22 @@ async def _run_flow(
                 await asyncio.sleep(0.01)
             assert state["status"] == "needs_human"
             assert state["reason"] == "sign_in_code"
-        elif scenario in {"captcha-frame", "captcha-frame-late"}:
+        elif scenario in {"captcha-frame", "captcha-frame-late", "captcha-frame-stale"}:
             for _ in range(100):
                 if state.get("status") == "needs_human":
                     break
                 await asyncio.sleep(0.01)
             assert state["status"] == "needs_human"
             assert state["reason"] == "captcha"
-            await page.locator("#challenge-frame").evaluate("frame => frame.remove()")
+            if scenario == "captcha-frame-stale":
+                await page.locator("#challenge-frame").evaluate(
+                    """frame => {
+                      frame.style.display = "none";
+                      frame.contentDocument.body.textContent = "";
+                    }"""
+                )
+            else:
+                await page.locator("#challenge-frame").evaluate("frame => frame.remove()")
         elif scenario == "restore-captcha":
             for _ in range(100):
                 if state.get("status") == "needs_human":
@@ -548,6 +557,18 @@ def test_cancellation_after_add_wait_restores_new_item(tmp_path):
     assert result["added_tcins"] == ["1"]
     assert result["cart_restored"] is True
     assert cart["cart"] == []
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_hidden_challenge_frame_does_not_block_resuming_run(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="captcha-frame-stale")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert result["reason"] is None
+    assert result["cart_restored"] is True
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 

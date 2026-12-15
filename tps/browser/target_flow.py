@@ -119,7 +119,15 @@ class TargetCheckoutFlow:
         for frame in self.page.frames:
             frame_url = frame.url.lower()
             if any(marker in frame_url for marker in ("captcha", "challenge", "quick-verification")):
-                return True
+                if frame == self.page.main_frame:
+                    return True
+                try:
+                    frame_element = await frame.frame_element()
+                    frame_visible = await frame_element.is_visible()
+                except Exception:  # noqa: BLE001
+                    frame_visible = False
+                if frame_visible:
+                    return True
             try:
                 challenge_text = frame.get_by_text(CAPTCHA_TEXT)
                 if await challenge_text.count() and await challenge_text.first.is_visible():
