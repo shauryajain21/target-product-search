@@ -272,6 +272,7 @@ class TargetCheckoutFlow:
 
     async def _wait_for_human_sign_in(self) -> None:
         deadline = self.clock() + self.captcha_timeout
+        stable_redirect_polls = 0
         await self._log(
             "Waiting for the user to sign in to Target in the live view",
             status="needs_human",
@@ -283,6 +284,8 @@ class TargetCheckoutFlow:
                 if command.get("type") == "cancel":
                     await self._stop("cancelled", "cancelled", "Cancellation requested")
             await self._dismiss_notices()
+            if await self._first_visible(Selectors.signed_in_indicators(self.page)) is not None:
+                return
             remaining = deadline - self.clock()
             await self._wait_for_captcha(
                 "needs_human",
@@ -291,10 +294,14 @@ class TargetCheckoutFlow:
             )
             if self.clock() >= deadline:
                 break
-            if await self._current_sign_in_field() is None:
-                signed_in = await self._first_visible(Selectors.signed_in_indicators(self.page))
-                if signed_in is not None or "/login" not in self.page.url.lower():
+            if await self._first_visible(Selectors.signed_in_indicators(self.page)) is not None:
+                return
+            if await self._current_sign_in_field() is None and "/login" not in self.page.url.lower():
+                stable_redirect_polls += 1
+                if stable_redirect_polls >= 2:
                     return
+            else:
+                stable_redirect_polls = 0
             remaining = deadline - self.clock()
             if remaining <= 0:
                 break

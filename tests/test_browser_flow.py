@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -496,6 +497,8 @@ async def _run_flow(
             if scenario == "account-human-sign-in-captcha"
             else 5
             if scenario == "code-captcha"
+            else 15
+            if human_sign_in
             else 1,
             captcha_detection_timeout=0.75 if scenario == "captcha-frame-late" else 0.05,
             code_timeout=2 if scenario == "code-captcha" else 0.05,
@@ -821,6 +824,97 @@ def test_target_flow_waits_for_human_sign_in_and_verifies_the_account_page(tmp_p
     assert cart["sign_in_submissions"] == {"email": None, "password": None, "code": None}
     assert cart["place_count"] == 0
     assert place_state_at_click == []
+
+
+def test_human_sign_in_wait_requires_two_stable_redirect_polls(tmp_path):
+    class FastClock:
+        def __init__(self):
+            self.now = 0
+
+        def __call__(self):
+            return self.now
+
+        async def sleep(self, seconds):
+            self.now += seconds
+            await asyncio.sleep(0)
+
+    clock = FastClock()
+    page = type(
+        "Page",
+        (),
+        {"url": "https://www.target.com/", "get_by_role": lambda self, *args, **kwargs: object()},
+    )()
+    flow = TargetCheckoutFlow(
+        page,
+        lambda _: None,
+        list,
+        FakeApi(),
+        _initial_state(dry_run=True),
+        [],
+        "buyer@example.com",
+        "not-logged-to-output",
+        tmp_path,
+        sleep=clock.sleep,
+        clock=clock,
+        captcha_timeout=10,
+    )
+    flow._dismiss_notices = AsyncMock()
+    flow._wait_for_captcha = AsyncMock()
+    flow._current_sign_in_field = AsyncMock(return_value=None)
+    flow._first_visible = AsyncMock(return_value=None)
+
+    asyncio.run(flow._wait_for_human_sign_in())
+
+    assert flow._current_sign_in_field.await_count == 2
+    assert flow._first_visible.await_count == 4
+    assert clock.now == 5
+    assert flow.state["status"] == "needs_human"
+    assert flow.state["reason"] == "sign_in_required"
+
+
+def test_human_sign_in_wait_returns_immediately_for_signed_in_indicator(tmp_path):
+    class FastClock:
+        def __init__(self):
+            self.now = 0
+
+        def __call__(self):
+            return self.now
+
+        async def sleep(self, seconds):
+            self.now += seconds
+            await asyncio.sleep(0)
+
+    clock = FastClock()
+    page = type(
+        "Page",
+        (),
+        {"url": "https://www.target.com/login", "get_by_role": lambda self, *args, **kwargs: object()},
+    )()
+    flow = TargetCheckoutFlow(
+        page,
+        lambda _: None,
+        list,
+        FakeApi(),
+        _initial_state(dry_run=True),
+        [],
+        "buyer@example.com",
+        "not-logged-to-output",
+        tmp_path,
+        sleep=clock.sleep,
+        clock=clock,
+        captcha_timeout=10,
+    )
+    flow._dismiss_notices = AsyncMock()
+    flow._wait_for_captcha = AsyncMock()
+    flow._current_sign_in_field = AsyncMock(side_effect=AssertionError("field should not be checked"))
+    flow._first_visible = AsyncMock(return_value=object())
+
+    asyncio.run(flow._wait_for_human_sign_in())
+
+    assert flow._first_visible.await_count == 1
+    assert flow._current_sign_in_field.await_count == 0
+    assert flow._wait_for_captcha.await_count == 0
+    assert clock.now == 0
 
 
 def test_target_flow_waits_for_account_page_to_finish_rendering(tmp_path):
