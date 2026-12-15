@@ -43,6 +43,23 @@ def _plain_query_terms(query: str) -> str:
     return " ".join(_QUERY_SYNTAX.sub(" ", query).split()).lower()
 
 
+_TITLE_QUERY_STOPWORDS = frozenset({"buy", "get", "find", "me", "a", "the", "for", "game"})
+
+
+def _title_rank(doc: dict[str, Any], query_tokens: list[str]) -> tuple[float, int, float]:
+    title_tokens = _plain_query_terms(str(doc.get("title") or "")).split()
+    title_token_set = set(title_tokens)
+    coverage = sum(token in title_token_set for token in query_tokens) / len(query_tokens)
+    coverage_bucket = round(coverage * 4) / 4
+    phrase_bonus = int(
+        any(
+            title_tokens[index : index + len(query_tokens)] == query_tokens
+            for index in range(len(title_tokens) - len(query_tokens) + 1)
+        )
+    )
+    return coverage_bucket, phrase_bonus, float(doc.get("score") or 0.0)
+
+
 def _rerank_text(doc: dict[str, Any]) -> str:
     highlights = doc.get("highlights") or ""
     if isinstance(highlights, str):
@@ -212,9 +229,10 @@ class ProductSearch:
         query_text = clean or q
         tantivy_query = _plain_query_terms(query_text)
         has_filters = any(value is not None for value in effective_filters.values())
-        fetch_k = max(k * 6, 150) if has_filters else max(k * 3, 60)
+        fetch_k = max(k * 6, 200) if has_filters else max(k * 3, 200)
         excluded_unknown_price: set[str] = set()
-        candidate_limit = 50 if rerank else fetch_k
+        candidate_limit = 200 if rerank else fetch_k
+        title_query_tokens = [token for token in tantivy_query.split() if token not in _TITLE_QUERY_STOPWORDS]
 
         bm25_ranked: list[tuple[str, float, dict[str, Any]]] = []
         if tantivy_query and effective_mode in {"bm25", "hybrid"}:
@@ -287,6 +305,8 @@ class ProductSearch:
                 doc["score"] = round(score, 5)
                 candidates.append(doc)
 
+        if title_query_tokens:
+            candidates.sort(key=lambda doc: _title_rank(doc, title_query_tokens), reverse=True)
         if rerank and candidates:
             ranker = self._load_reranker()
             if ranker:

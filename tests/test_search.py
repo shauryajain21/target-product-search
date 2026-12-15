@@ -92,6 +92,83 @@ def test_api_search_lowercases_tantivy_terms_before_parsing(tmp_path):
         assert isinstance(response.json()["results"], list)
 
 
+def test_title_coverage_ranks_exact_mario_kart_game_first(tmp_path):
+    rows = [
+        {
+            "tcin": "82657930",
+            "url": "https://www.target.com/p/mario-kart-8-deluxe/-/A-82657930",
+            "title": "Mario Kart 8 Deluxe - Nintendo Switch",
+            "brand": "Nintendo",
+            "price": 59.99,
+            "rating_avg": 4.8,
+        },
+        {
+            "tcin": "mario-kart-fleece",
+            "url": "https://example.test/mario-kart-fleece",
+            "title": "Mario Kart Boy's Fleece Shirt",
+            "brand": "Nintendo",
+            "price": 11.99,
+            "rating_avg": 3.7,
+        },
+        {
+            "tcin": "mario-rabbids",
+            "url": "https://example.test/mario-rabbids",
+            "title": "Mario + Rabbids Nintendo Switch",
+            "brand": "Ubisoft",
+            "price": 39.99,
+            "rating_avg": 5.0,
+        },
+        {
+            "tcin": "minecraft-switch",
+            "url": "https://example.test/minecraft-switch",
+            "title": "Minecraft Nintendo Switch",
+            "brand": "Mojang",
+            "price": 29.99,
+            "rating_avg": 4.6,
+        },
+    ]
+    search, _ = _build(tmp_path, rows)
+
+    class RecordingSearcher:
+        def __init__(self, wrapped):
+            self.wrapped = wrapped
+            self.limit = 0
+
+        def search(self, query, limit):
+            self.limit = limit
+            return self.wrapped.search(query, limit)
+
+        def doc(self, address):
+            return self.wrapped.doc(address)
+
+    recorder = RecordingSearcher(search.searcher)
+    search.searcher = recorder
+
+    for query in (
+        "mario kart 8 deluxe",
+        "buy mario kart deluxe",
+        "mario kart nintendo switch",
+        "Mario Kart 8 Deluxe - Nintendo Switch",
+    ):
+        result = search.search(query, mode="bm25", k=10, parse_query=True)
+        assert result["results"][0]["tcin"] == "82657930", query
+        assert recorder.limit >= 200
+
+    price_sorted = search.search("mario kart 8 deluxe", mode="bm25", k=10, sort="price_asc")
+    assert price_sorted["results"][0]["tcin"] != "82657930"
+    price_key = lambda row: (row["price"] is None, row["price"] if row["price"] is not None else float("inf"))
+    assert [price_key(row) for row in price_sorted["results"]] == sorted(
+        price_key(row) for row in price_sorted["results"]
+    )
+
+    rating_sorted = search.search("mario kart 8 deluxe", mode="bm25", k=10, sort="rating_desc")
+    assert rating_sorted["results"][0]["tcin"] != "82657930"
+    assert [row["rating_avg"] for row in rating_sorted["results"]] == sorted(
+        (row["rating_avg"] for row in rating_sorted["results"]),
+        reverse=True,
+    )
+
+
 def test_price_parse_and_filters_apply_to_bm25_branch(tmp_path):
     search, _ = _build(tmp_path)
     result = search.search("music under $20", mode="bm25", k=10, parse_query=True)
