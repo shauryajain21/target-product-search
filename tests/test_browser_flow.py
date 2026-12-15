@@ -34,7 +34,9 @@ function renderCart() {
   const state = readState();
   const subtotal = state.cart.reduce((sum, item) => sum + item.quantity * 10, 0);
   const total = subtotal + Math.round(subtotal * 0.08 * 100) / 100;
-  const guestTotals = scenario === "guest-cart-total"
+  const guestTotals = scenario === "guest-cart-shipping-free-tax"
+    ? "<p>Subtotal $10.00</p><p>Shipping  Free</p><p>Estimated tax $3.45</p><p>Order total $13.45</p>"
+    : scenario === "guest-cart-total"
     ? `<p>Subtotal ${price(subtotal)}</p><p>Order total ${price(total)}</p>`
     : scenario === "guest-cart-subtotal"
       ? `<p>Subtotal ${price(subtotal)}</p>`
@@ -722,6 +724,17 @@ def test_guest_dry_run_uses_cart_subtotal_when_no_total_is_shown(tmp_path):
     assert api.final_calls == [("checkout-test", 10.0, "run-test-final")]
     assert api.complete_calls == []
     assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_guest_cart_free_shipping_does_not_use_estimated_tax_as_shipping(tmp_path):
+    result, _, _, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, guest=True, scenario="guest-cart-shipping-free-tax")
+    )
+
+    assert result["totals"]["shipping"] == 0.0
+    assert result["totals"]["tax"] == 3.45
+    assert result["totals"]["total"] == 13.45
     assert place_state_at_click == []
 
 

@@ -533,9 +533,14 @@ class TargetCheckoutFlow:
 
     async def _read_totals(self) -> dict[str, float | None]:
         text = await Selectors.body_text(self.page)
-        shipping = self._money_after(text, (r"shipping",))
-        if shipping is None and re.search(r"shipping[^.\n]{0,20}free", text, re.IGNORECASE):
+        if re.search(r"shipping[^\n$]{0,20}free", text, re.IGNORECASE):
             shipping = 0.0
+        else:
+            shipping_line = next(
+                (line for line in text.splitlines() if re.search(r"shipping", line, re.IGNORECASE)),
+                "",
+            )
+            shipping = self._money_after(shipping_line, (r"shipping",))
         return {
             "subtotal": self._money_after(text, (r"subtotal",)),
             "shipping": shipping,
