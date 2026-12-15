@@ -297,22 +297,20 @@ class TargetCheckoutFlow:
 
         paths = {}
         html_path = diagnostics_dir / f"{self.state['run_id']}-{suffix}.html"
+        paths["html_path"] = str(html_path)
         try:
             html = self._redact_credentials(await self.page.content())
             html_path.write_text(html, encoding="utf-8")
         except Exception:  # noqa: BLE001
-            pass
-        else:
-            paths["html_path"] = str(html_path)
+            paths.pop("html_path", None)
 
         aria_path = diagnostics_dir / f"{self.state['run_id']}-{suffix}.aria.txt"
+        paths["aria_snapshot_path"] = str(aria_path)
         try:
             aria_snapshot = await self.page.locator("body").aria_snapshot()
             aria_path.write_text(self._redact_credentials(aria_snapshot), encoding="utf-8")
         except Exception:  # noqa: BLE001
-            pass
-        else:
-            paths["aria_snapshot_path"] = str(aria_path)
+            paths.pop("aria_snapshot_path", None)
         return paths
 
     def _page_url_without_query(self) -> str:

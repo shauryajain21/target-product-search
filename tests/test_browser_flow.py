@@ -134,6 +134,20 @@ if (path === "/account") {
   } else {
     app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
   }
+  if (scenario === "captcha" && !sessionStorage.getItem("captcha-cleared")) {
+    app.innerHTML += '<div id="challenge">Verify you are human</div>';
+  }
+  if (["captcha-frame", "captcha-frame-late", "captcha-frame-stale"].includes(scenario) && !sessionStorage.getItem("captcha-cleared")) {
+    const attachChallenge = () => {
+      const source = scenario === "captcha-frame-stale" ? "/captcha-challenge" : "/verification";
+      app.innerHTML += `<iframe id="challenge-frame" src="${source}"></iframe>`;
+    };
+    if (scenario === "captcha-frame-late") {
+      setTimeout(attachChallenge, 300);
+    } else {
+      attachChallenge();
+    }
+  }
 } else if (path === "/verification" || path === "/captcha-challenge") {
   app.innerHTML = '<h1>Quick verification</h1><p>Press &amp; Hold to continue</p>';
 } else if (path === "/" || path === "") {
@@ -515,9 +529,7 @@ def test_target_flow_dry_run_restores_cart_without_placing(tmp_path):
 
 @pytest.mark.parametrize("scenario", ["account-direct-password", "account-password-choice"])
 def test_target_flow_signs_in_through_account_page(tmp_path, scenario):
-    result, _, cart, _, place_state_at_click = asyncio.run(
-        _run_flow(tmp_path, dry_run=True, scenario=scenario)
-    )
+    result, _, cart, _, place_state_at_click = asyncio.run(_run_flow(tmp_path, dry_run=True, scenario=scenario))
 
     assert result["status"] == "dry_run_complete"
     assert "Target sign-in step complete" in result["log"]
