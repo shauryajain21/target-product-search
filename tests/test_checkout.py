@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -27,6 +28,32 @@ def _handoff(service, quantity=1):
     checkout = _create(service, quantity)
     assert checkout["status"] == "ready"
     return service.confirm(checkout["id"])
+
+
+def test_checkout_store_closes_sqlite_connections_per_operation(tmp_path, monkeypatch):
+    closed = []
+    write_connection_counts = []
+    original_connect = sqlite3.connect
+
+    class TrackingConnection(sqlite3.Connection):
+        def close(self):
+            closed.append(self)
+            return super().close()
+
+    def tracking_connect(*args, **kwargs):
+        return original_connect(*args, factory=TrackingConnection, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    store = CheckoutStore(
+        tmp_path / "checkouts.db",
+        on_write=lambda: write_connection_counts.append(len(closed)),
+    )
+    assert len(closed) == 1
+    assert store.get("missing") is None
+    assert len(closed) == 2
+    store.create({"id": "checkout-1", "status": "ready"})
+    assert len(closed) == 3
+    assert write_connection_counts == [3]
 
 
 def test_ready_confirm_handoff_and_create_confirm_idempotency(tmp_path):

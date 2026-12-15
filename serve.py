@@ -13,6 +13,7 @@ from typing import Any
 import modal
 
 from tps.modal_names import modal_names
+from tps.modal_volume import reload_volume
 
 MODAL_NAMES = modal_names()
 APP_NAME = MODAL_NAMES["TPS_APP_NAME"]
@@ -113,7 +114,9 @@ class SearchService:
     def _maybe_reload(self):
         if time.monotonic() - self.meta_checked_at < 60:
             return
-        vol.reload()
+        if not reload_volume(vol):
+            self.meta_checked_at = time.monotonic()
+            return
         meta_path = DATA_DIR / "index" / "meta.json"
         new_meta = json.loads(meta_path.read_text())
         if new_meta.get("built_at") != self.search.meta.get("built_at"):
