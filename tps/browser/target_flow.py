@@ -59,6 +59,7 @@ class TargetCheckoutFlow:
         self.approval_timeout = approval_timeout
         self._saved_for_later: list[dict[str, str]] = []
         self._added_tcins: set[str] = set()
+        self._preexisting_tcins: set[str] = set()
 
     async def _update(self, **fields) -> None:
         self.state.update(fields)
@@ -232,6 +233,18 @@ class TargetCheckoutFlow:
             await save_button.first.click()
             self._saved_for_later.append({"href": href or "", "title": title})
             await self._update(saved_for_later=list(self._saved_for_later))
+        requested_tcins = {str(item.get("tcin", "")) for item in self.items}
+        rows = Selectors.cart_item_rows(self.page)
+        for index in range(await rows.count()):
+            tcin = await self._row_tcin(rows.nth(index))
+            if tcin in requested_tcins:
+                self._preexisting_tcins.add(tcin)
+        if self._preexisting_tcins:
+            await self._stop(
+                "failed",
+                "item_already_in_cart",
+                "A requested item is already in the cart and could not be saved for later",
+            )
 
     async def _add_item(self, item: dict[str, Any]) -> None:
         tcin = str(item.get("tcin", ""))
@@ -273,6 +286,10 @@ class TargetCheckoutFlow:
     async def _row_href(self, row) -> str:
         links = Selectors.row_links(row)
         return (await links.first.get_attribute("href") or "") if await links.count() else ""
+
+    async def _row_tcin(self, row) -> str | None:
+        match = re.search(r"A-(\d+)(?:[/?#]|$)", await self._row_href(row))
+        return match.group(1) if match else None
 
     async def _row_quantity(self, row) -> int | None:
         control = Selectors.quantity_control(row)
@@ -356,8 +373,8 @@ class TargetCheckoutFlow:
             row = rows.nth(index)
             if await self._visible(Selectors.move_to_cart(row)):
                 continue
-            href = await self._row_href(row)
-            if not any(f"A-{tcin}" in href for tcin in self._added_tcins):
+            tcin = await self._row_tcin(row)
+            if tcin in self._preexisting_tcins or tcin not in self._added_tcins:
                 continue
             remove_button = Selectors.remove_item(row)
             if await self._visible(remove_button):

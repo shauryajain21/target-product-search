@@ -17,18 +17,23 @@ const price = (value) => "$" + value.toFixed(2);
 const path = window.location.pathname;
 const product = path.match(/A-(\d+)/);
 const scenario = sessionStorage.getItem("scenario") || "normal";
-const makeRow = (item, saved) => `<li>
-  <a href="/p/-/A-${item.tcin}">Item ${item.tcin}</a>
-  <select aria-label="Quantity">${[1,2,3,4,5].map(n => `<option value="${n}" ${n === item.quantity ? "selected" : ""}>${n}</option>`).join("")}</select>
-  ${saved ? '<button type="button" data-move>Move to cart</button>' : '<button type="button" data-save>Save for later</button><button type="button" data-remove>Remove</button>'}
-</li>`;
+const makeRow = (item, saved, saveAvailable = true) => {
+  const actions = saved
+    ? '<button type="button" data-move>Move to cart</button>'
+    : `${saveAvailable ? '<button type="button" data-save>Save for later</button>' : ''}<button type="button" data-remove>Remove</button>`;
+  return `<li>
+    <a href="/p/-/A-${item.tcin}">Item ${item.tcin}</a>
+    <select aria-label="Quantity">${[1,2,3,4,5].map(n => `<option value="${n}" ${n === item.quantity ? "selected" : ""}>${n}</option>`).join("")}</select>
+    ${actions}
+  </li>`;
+};
 function renderCart() {
   const state = readState();
   const unexpectedItem = scenario === "extra-cart"
     ? '<li><a href="/p/-/A-999">Unexpected item</a><button type="button">Remove</button></li>'
     : "";
   app.innerHTML = `<h1>Your cart</h1>
-    ${state.cart.length || unexpectedItem ? `<ul id="cart-items">${state.cart.map(item => makeRow(item, false)).join("")}${unexpectedItem}</ul>` : "<p>Your cart is empty</p>"}
+    ${state.cart.length || unexpectedItem ? `<ul id="cart-items">${state.cart.map(item => makeRow(item, false, !(scenario === "unsaveable-requested" && item.tcin === "1"))).join("")}${unexpectedItem}</ul>` : "<p>Your cart is empty</p>"}
     <h2>Saved for later</h2>
     <ul id="saved-items">${state.saved.map(item => makeRow(item, true)).join("")}</ul>`;
   app.querySelectorAll("[data-save]").forEach(button => button.onclick = () => {
@@ -363,6 +368,21 @@ def test_target_flow_dry_run_restores_cart_without_placing(tmp_path):
     assert cart["cart"] == existing
     assert api.final_calls
     assert api.complete_calls == []
+
+
+def test_requested_item_left_in_cart_is_not_removed_during_restore(tmp_path):
+    existing = [{"tcin": "1", "quantity": 1}]
+    result, api, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, initial_cart=existing, scenario="unsaveable-requested")
+    )
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "item_already_in_cart"
+    assert result["cart_restored"] is True
+    assert cart["cart"] == existing
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+    assert api.final_calls == []
 
 
 def test_target_flow_captcha_waits_for_human_then_clears(tmp_path):
