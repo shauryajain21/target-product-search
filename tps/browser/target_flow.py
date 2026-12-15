@@ -183,13 +183,57 @@ class TargetCheckoutFlow:
                 return locator.first
         return None
 
-    async def _login_form_visible(self) -> bool:
-        return (
-            await self._visible(Selectors.email_field(self.page))
-            or await self._visible(Selectors.password_field(self.page))
-            or await self._visible(Selectors.password_choice(self.page))
-            or await self._visible(Selectors.verification_field(self.page))
+    async def _current_sign_in_field(self) -> str | None:
+        fields = (
+            ("email", Selectors.email_field(self.page)),
+            ("password", Selectors.password_field(self.page)),
+            ("password_choice", Selectors.password_choice(self.page)),
+            ("verification", Selectors.verification_field(self.page)),
         )
+        for name, locator in fields:
+            if await self._visible(locator):
+                return name
+        return None
+
+    async def _account_state(self) -> str:
+        deadline = self.clock() + 20
+        while True:
+            await self._wait_for_captcha("signing_in", detection_timeout=0)
+            if await self._first_visible(Selectors.signed_in_indicators(self.page)) is not None:
+                return "signed_in"
+            if await self._current_sign_in_field() is not None:
+                return "signed_out"
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return "unknown"
+            await self.sleep(min(0.5, remaining))
+
+    async def _wait_for_next_sign_in_field(self, current_field: str, timeout: float = 15) -> str | None:
+        fields = (
+            ("email", Selectors.email_field(self.page)),
+            ("password", Selectors.password_field(self.page)),
+            ("password_choice", Selectors.password_choice(self.page)),
+            ("verification", Selectors.verification_field(self.page)),
+        )
+        deadline = self.clock() + timeout
+        while True:
+            await self._wait_for_captcha("signing_in", detection_timeout=0)
+            if await self._first_visible(Selectors.signed_in_indicators(self.page)) is not None:
+                return "signed_in"
+            for name, locator in fields:
+                if name != current_field and await self._visible(locator):
+                    return name
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return None
+            await self.sleep(min(0.5, remaining))
+
+    async def _goto_account(self) -> None:
+        await self.page.goto(TARGET_ACCOUNT, wait_until="domcontentloaded")
+        try:
+            await self.page.wait_for_load_state("networkidle", timeout=10000)
+        except Exception:  # noqa: BLE001
+            await self._log("Target account page did not reach network idle")
 
     async def _fail_sign_in(self) -> None:
         screenshot_path = await self._save_screenshot("sign_in")
@@ -199,54 +243,43 @@ class TargetCheckoutFlow:
 
     async def _sign_in(self) -> None:
         await self._log("Opening Target", status="signing_in", reason=None)
-        await self.page.goto(TARGET_ACCOUNT, wait_until="domcontentloaded")
-        await self._wait_for_captcha("signing_in")
-
-        if not await self._login_form_visible():
+        await self._goto_account()
+        account_state = await self._account_state()
+        if account_state == "signed_in":
             await self._log("Target sign-in step complete", status="starting", reason=None)
             return
+        if account_state == "unknown":
+            await self._fail_sign_in()
 
-        sign_in = await self._first_visible(Selectors.sign_in_controls(self.page))
-        if sign_in is not None and not any(
-            [
-                await self._visible(Selectors.email_field(self.page)),
-                await self._visible(Selectors.password_field(self.page)),
-                await self._visible(Selectors.password_choice(self.page)),
-                await self._visible(Selectors.verification_field(self.page)),
-            ]
-        ):
-            await sign_in.click()
-            await self._wait_for_captcha("signing_in")
-
-        email_field = Selectors.email_field(self.page)
-        if await self._visible(email_field):
+        current_field = await self._current_sign_in_field()
+        if current_field == "email":
             if not self.email or not self.password:
                 await self._fail_sign_in()
+            email_field = Selectors.email_field(self.page)
             await email_field.first.fill(self.email)
             submit = Selectors.sign_in_submit(self.page)
             if not await self._visible(submit):
                 await self._fail_sign_in()
             await submit.first.click()
-            await self._wait_for_captcha("signing_in")
+            current_field = await self._wait_for_next_sign_in_field("email")
 
-        password_field = Selectors.password_field(self.page)
-        password_choice = Selectors.password_choice(self.page)
-        if not await self._visible(password_field) and await self._visible(password_choice):
+        if current_field == "password_choice":
+            password_choice = Selectors.password_choice(self.page)
             await password_choice.first.click()
-            await self._wait_for_captcha("signing_in")
-            password_field = Selectors.password_field(self.page)
-        if await self._visible(password_field):
+            current_field = await self._wait_for_next_sign_in_field("password_choice")
+
+        if current_field == "password":
             if not self.password:
                 await self._fail_sign_in()
+            password_field = Selectors.password_field(self.page)
             await password_field.first.fill(self.password)
             submit = Selectors.sign_in_submit(self.page)
             if not await self._visible(submit):
                 await self._fail_sign_in()
             await submit.first.click()
-            await self._wait_for_captcha("signing_in")
+            current_field = await self._wait_for_next_sign_in_field("password")
 
-        code_field = Selectors.verification_field(self.page)
-        if await self._visible(code_field):
+        if current_field == "verification":
             await self._log(
                 "Waiting for the requested one-time sign-in code",
                 status="needs_human",
@@ -258,15 +291,16 @@ class TargetCheckoutFlow:
             code = command.get("code")
             if not isinstance(code, str) or not code.strip():
                 await self._stop("failed", "sign_in_code", "Sign-in code was empty")
+            code_field = Selectors.verification_field(self.page)
             await code_field.first.fill(code.strip())
             submit = Selectors.sign_in_submit(self.page)
             if await self._visible(submit):
                 await submit.first.click()
-            await self._wait_for_captcha("signing_in")
+            await self._wait_for_next_sign_in_field("verification")
 
-        await self.page.goto(TARGET_ACCOUNT, wait_until="domcontentloaded")
-        await self._wait_for_captcha("signing_in")
-        if await self._login_form_visible():
+        await self._goto_account()
+        account_state = await self._account_state()
+        if account_state != "signed_in":
             await self._fail_sign_in()
         await self._log("Target sign-in step complete", status="starting", reason=None)
 

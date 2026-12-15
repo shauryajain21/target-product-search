@@ -23,6 +23,15 @@ class TargetSelectors:
         ]
 
     @staticmethod
+    def signed_in_indicators(page):
+        return [
+            page.get_by_role("link", name=re.compile(r"^sign out$", re.IGNORECASE)),
+            page.get_by_role("button", name=re.compile(r"^sign out$", re.IGNORECASE)),
+            page.get_by_role("heading", name=re.compile(r"^(?:hi|hello),?\s", re.IGNORECASE)),
+            page.get_by_role("heading", name=re.compile(r"^account$", re.IGNORECASE)),
+        ]
+
+    @staticmethod
     def email_field(page):
         return page.get_by_label(re.compile(r"email|phone|mobile", re.IGNORECASE))
 

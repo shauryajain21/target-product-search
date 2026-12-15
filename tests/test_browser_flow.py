@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -71,8 +72,8 @@ function renderCart() {
 }
 if (path === "/account") {
   if (scenario === "code-captcha" && !sessionStorage.getItem("code-submitted")) {
-    app.innerHTML = '<h1>Sign in</h1><button id="sign-in">Sign in</button>';
-    document.getElementById("sign-in").onclick = () => {
+    app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label><button id="continue">Continue</button>';
+    document.getElementById("continue").onclick = () => {
       app.innerHTML = '<h1>Verification</h1><label>Verification code <input aria-label="Verification code"></label><button id="continue">Continue</button>';
       setTimeout(() => {
         if (!sessionStorage.getItem("captcha-cleared")) {
@@ -86,7 +87,7 @@ if (path === "/account") {
       };
     };
   } else if (
-    ["account-direct-password", "account-password-choice", "account-login-rejected"].includes(scenario)
+    ["account-direct-password", "account-password-choice", "account-login-rejected", "account-delayed-password"].includes(scenario)
   ) {
     if (sessionStorage.getItem("account-signed-in")) {
       app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
@@ -96,7 +97,10 @@ if (path === "/account") {
       app.innerHTML = '<h1>Sign in</h1><label>Email or phone <input aria-label="Email or phone"></label><button id="continue">Continue</button>';
       document.getElementById("continue").onclick = () => {
         sessionStorage.setItem("account-email-submitted", "1");
-        if (scenario === "account-password-choice") {
+        if (scenario === "account-delayed-password") {
+          app.innerHTML = '<h1>Sign in</h1><div>Loading</div>';
+          setTimeout(showPassword, 150);
+        } else if (scenario === "account-password-choice") {
           app.innerHTML = '<h1>Sign in</h1><button id="password-choice">Enter your password</button>';
           document.getElementById("password-choice").onclick = () => {
             sessionStorage.setItem("account-password-choice", "1");
@@ -134,6 +138,13 @@ if (path === "/account") {
     }
   } else if (scenario === "account-signin-security") {
     app.innerHTML = '<h1>Account</h1><a href="#">Sign in &amp; security</a>';
+  } else if (scenario === "account-slow-signed-in") {
+    app.innerHTML = "<div>Loading account</div>";
+    setTimeout(() => {
+      app.innerHTML = "<h1>Hi, Shopper</h1>";
+    }, 700);
+  } else if (scenario === "account-unknown") {
+    app.innerHTML = "<div>Loading account</div>";
   } else {
     app.innerHTML = '<h1>My account</h1><button>Sign out</button>';
   }
@@ -306,6 +317,8 @@ async def _run_flow(
     auto_place=False,
     challenge=False,
     scenario=None,
+    clock=None,
+    sleep=None,
 ):
     from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import async_playwright
@@ -394,6 +407,8 @@ async def _run_flow(
             "buyer@example.com",
             "not-logged-to-output",
             tmp_path,
+            sleep=sleep or asyncio.sleep,
+            clock=clock or time.monotonic,
             poll_interval=0.01,
             captcha_timeout=5 if scenario == "code-captcha" else 1,
             captcha_detection_timeout=0.75 if scenario == "captcha-frame-late" else 0.05,
@@ -543,6 +558,17 @@ def test_target_flow_signs_in_through_account_page(tmp_path, scenario):
     assert place_state_at_click == []
 
 
+def test_target_flow_waits_for_delayed_password_field(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-delayed-password")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert "Target sign-in step complete" in result["log"]
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
 def test_target_flow_skips_login_for_signed_in_account_page(tmp_path):
     result, _, cart, _, place_state_at_click = asyncio.run(
         _run_flow(tmp_path, dry_run=True, scenario="account-already-signed-in")
@@ -551,6 +577,17 @@ def test_target_flow_skips_login_for_signed_in_account_page(tmp_path):
     assert result["status"] == "dry_run_complete"
     assert "Target sign-in step complete" in result["log"]
     assert result["cart_restored"] is True
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
+
+
+def test_target_flow_waits_for_account_page_to_finish_rendering(tmp_path):
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(tmp_path, dry_run=True, scenario="account-slow-signed-in")
+    )
+
+    assert result["status"] == "dry_run_complete"
+    assert "Target sign-in step complete" in result["log"]
     assert cart["place_count"] == 0
     assert place_state_at_click == []
 
@@ -575,6 +612,36 @@ def test_sign_in_controls_match_only_the_exact_name():
     assert controls[0][1].fullmatch("Sign in")
     assert not controls[0][1].fullmatch("Sign in & security")
     assert not controls[1][1].fullmatch("Sign in & security")
+
+
+def test_target_flow_fails_unknown_account_state_with_injected_clock(tmp_path):
+    class FastClock:
+        def __init__(self):
+            self.now = 0
+
+        def __call__(self):
+            return self.now
+
+        async def sleep(self, seconds):
+            self.now += seconds
+            await asyncio.sleep(0)
+
+    clock = FastClock()
+    result, _, cart, _, place_state_at_click = asyncio.run(
+        _run_flow(
+            tmp_path,
+            dry_run=True,
+            scenario="account-unknown",
+            clock=clock,
+            sleep=clock.sleep,
+        )
+    )
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "sign_in_failed"
+    assert clock.now >= 20
+    assert cart["place_count"] == 0
+    assert place_state_at_click == []
 
 
 def test_target_flow_fails_when_account_stays_signed_out(tmp_path):
