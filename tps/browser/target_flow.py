@@ -408,9 +408,7 @@ class TargetCheckoutFlow:
             approved = Decimal(str(expected_total))
             current = Decimal(str(latest_total))
             total_changed = (
-                not approved.is_finite()
-                or not current.is_finite()
-                or abs(current - approved) > Decimal("0.01")
+                not approved.is_finite() or not current.is_finite() or abs(current - approved) > Decimal("0.01")
             )
         except (TypeError, ValueError, InvalidOperation):
             total_changed = True

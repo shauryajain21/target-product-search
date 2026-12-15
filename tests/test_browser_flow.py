@@ -108,7 +108,7 @@ if (path === "/" || path === "") {
   const total = subtotal + tax;
   app.innerHTML = `<h1>Checkout</h1>
     <p>Subtotal ${price(subtotal)}</p><p>Shipping $0.00</p><p>Tax ${price(tax)}</p>
-    <p>Order total ${price(total)}</p><p>Shipping address: Saved address</p>
+    <p id="order-total">Order total ${price(total)}</p><p>Shipping address: Saved address</p>
     <p>Payment method: Visa ending 1234</p><button id="place">Place your order</button>`;
   document.getElementById("place").onclick = async () => {
     await window.__tpsPlaceClick?.();
