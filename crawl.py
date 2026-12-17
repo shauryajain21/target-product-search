@@ -154,8 +154,9 @@ def parse_pdp_html(url: str, body: str) -> dict[str, Any] | None:
     images_obj = enrichment.get("images") or {}
     primary_image = images_obj.get("primary_image_url") or ""
     if not primary_image:
-        sm = SCENE7_RE.search(m.group(1))
-        if sm:
+        prod_blob = orjson.dumps(prod).decode("utf-8", errors="ignore")
+        sm = SCENE7_RE.search(prod_blob)
+        if sm and "GUEST_a453b2d0-2860-48ad-9958-f2624e901957" not in sm.group(0):
             primary_image = sm.group(0)
 
     seller = ""
@@ -311,7 +312,7 @@ def fetch_all_sitemaps(force: bool = False) -> dict[str, Any]:
     volumes={str(DATA_DIR): vol},
     cpu=0.25,
     memory=768,
-    timeout=1500,
+    timeout=3600,
     max_containers=220,
     single_use_containers=True,
     retries=modal.Retries(max_retries=1, initial_delay=2.0),
